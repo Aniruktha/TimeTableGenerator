@@ -49,13 +49,13 @@ def test_full_flow(server):
     # --- generate and publish
     inst = _demo_instance()
     del inst["department"]
-    st, sol, _ = admin.post("/api/solve", {"instance": inst, "time": 5})
+    st, sol, _ = admin.solve({"instance": inst, "time": 5})
     assert st == 200 and sol["ok"], sol
     # every published timetable belongs to a department
     st, d, _ = admin.post("/api/publications", {"result_id": sol["id"], "title": "x"})
     assert st == 400 and "department" in d["detail"]
     inst["department"] = "Demo"
-    st, sol, _ = admin.post("/api/solve", {"instance": inst, "time": 5})
+    st, sol, _ = admin.solve({"instance": inst, "time": 5})
     st, pub, _ = admin.post("/api/publications",
                             {"result_id": sol["id"], "title": "Demo week", "setup": inst})
     assert st == 200 and pub["publication"]["current"]
@@ -112,7 +112,7 @@ def test_full_flow(server):
     assert prev["scope"]["id"] == other and prev["choices"]["staff"]
 
     # --- versions: publish again, roll back, cannot delete the live one
-    st, sol2, _ = admin.post("/api/solve", {"instance": inst, "time": 5, "seed": 3})
+    st, sol2, _ = admin.solve({"instance": inst, "time": 5, "seed": 3})
     v2 = admin.post("/api/publications", {"result_id": sol2["id"], "title": "Second"})[1]["publication"]["id"]
     assert admin.call("DELETE", f"/api/publications/{v2}")[0] == 400
     assert admin.post(f"/api/publications/{v1}/live")[0] == 200

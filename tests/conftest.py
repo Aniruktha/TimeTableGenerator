@@ -53,6 +53,23 @@ class Client:
     def post(self, path, body=None, **kw):
         return self.call("POST", path, {} if body is None else body, **kw)
 
+    def solve(self, body, timeout=120):
+        """POST /api/solve and, if it became a background job, wait for its answer."""
+        st, d, hdrs = self.post("/api/solve", body)
+        if st != 202:
+            return st, d, hdrs
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            st, d, hdrs = self.get(f"/api/jobs/{d['job']}")
+            if st != 200:
+                return st, d, hdrs
+            if d["state"] == "done":
+                return 200, d["result"], hdrs
+            if d["state"] in ("failed", "cancelled"):
+                return 500, d, hdrs
+            time.sleep(0.1)
+        raise AssertionError("generation did not finish in time")
+
     def login(self, username, password):
         st, d, _ = self.post("/api/auth/login", {"username": username, "password": password})
         assert st == 200, d
@@ -86,3 +103,18 @@ def server(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _no_throttle():
     accounts.reset_throttle()
+
+
+def make_account(server: str, admin: Client, username: str, role: str = "admin",
+                 **link) -> Client:
+    """Create an account through the API and return a client signed in as it,
+    past the first-sign-in password change."""
+    st, d, _ = admin.post("/api/users", {"username": username, "name": username.title(),
+                                         "role": role, **link})
+    assert st == 200, d
+    who = Client(server)
+    who.login(username, d["password"])
+    st, d2, _ = who.post("/api/auth/password", {"current": d["password"],
+                                                "new": "another-good-passphrase"})
+    assert st == 200, d2
+    return who

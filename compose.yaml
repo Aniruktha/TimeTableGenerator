@@ -7,7 +7,15 @@ services:
     image: timetable:1.0.0
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      # This machine only: the HTTPS proxy on the host forwards to it.  Never
+      # publish it on every interface -- the app trusts the proxy's
+      # X-Forwarded-For (below), and anyone reaching the port directly could
+      # then claim any address.
+      - "127.0.0.1:8000:8000"
+    environment:
+      # Inside the container the host's proxy arrives from the Docker bridge;
+      # the port is bound to 127.0.0.1 above, so only the host can reach it.
+      TTGEN_TRUSTED_PROXIES: "*"
     env_file:
       - path: .env
         required: false

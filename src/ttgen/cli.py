@@ -138,8 +138,36 @@ def _print_changes(inst, entries, sol) -> None:
     )
 
 
+def _with_live(inst):
+    """Keep clear of other departments' live timetables and college holds, as the site does."""
+    from fastapi import HTTPException
+
+    from .web import college_check, with_others
+
+    if not inst.department:
+        console.print("[red]--live needs `department:` in the setup[/red] -- it says whose "
+                      "live timetable this one replaces")
+        raise SystemExit(2)
+    try:
+        inst, found = with_others(inst)
+    except HTTPException as exc:
+        console.print(f"[red]{exc.detail}[/red]")
+        raise SystemExit(2)
+    shared = found.summary()
+    if shared["departments"]:
+        console.print(f"[dim]kept clear of live timetables of {', '.join(shared['departments'])}: "
+                      f"{len(shared['staff'])} shared teachers, {len(shared['rooms'])} shared rooms[/dim]")
+    if found.held:
+        console.print(f"[dim]college-wide holds close {len(found.held)} periods[/dim]")
+    for w in shared["warnings"] + college_check(inst)["warnings"]:
+        console.print(f"[yellow]![/yellow] {w}")
+    return inst
+
+
 def cmd_solve(args) -> int:
     inst = _load(args.data)
+    if args.live:
+        inst = _with_live(inst)
     _preflight(inst)
     entries = _load_baseline(inst, args.baseline)
 
@@ -234,7 +262,22 @@ def cmd_web(args) -> int:
                 f"running there.  Try [bold]tt web --port {args.port + 1}[/bold]."
             )
             return 2
+    import logging
+    import os
+
     from . import accounts, settings, store
+    from .web import AlreadyRunning, hold_server_lock
+
+    # One plain line per event on stdout, where `docker compose logs` finds it.
+    logging.basicConfig(
+        level=os.environ.get("TTGEN_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    try:
+        lock = hold_server_lock()
+    except AlreadyRunning as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 2
 
     made = accounts.bootstrap_from_env()
     shown = "localhost" if args.host in ("0.0.0.0", "::") else args.host
@@ -251,7 +294,23 @@ def cmd_web(args) -> int:
             "administrator, or run [bold]tt user add --role admin USERNAME[/bold]"
         )
     serve(host=args.host, port=args.port, reload=args.reload,
-          proxy=getattr(args, "proxy", False))
+          proxy=getattr(args, "proxy", False), lock=lock)
+    return 0
+
+
+def cmd_backup(args) -> int:
+    from pathlib import Path
+
+    from . import store
+
+    try:
+        dest = store.backup(Path(args.to) if args.to else None, keep=args.keep)
+    except store.StoreError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 2
+    console.print(f"backed up to [bold]{dest}[/bold]")
+    console.print("[dim]copy it off this server too -- a backup on the same disk "
+                  "is lost with the disk[/dim]")
     return 0
 
 
@@ -337,6 +396,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--rooms", action="store_true", help="also print lab occupancy")
     s.add_argument("--log", action="store_true", help="stream the CP-SAT search log")
     s.add_argument("--out", default="out", help="directory for csv/html exports")
+    s.add_argument("--live", action="store_true",
+                   help="keep clear of the other departments' live timetables and the college "
+                        "holds on this server (needs `department:` in the setup)")
     s.add_argument(
         "--baseline",
         help="a published timetable (the CSV export) to stay close to; rows with "
@@ -363,8 +425,13 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--staff", help="teacher: staff id in the timetable data")
     u.add_argument("--group", help="student: class id in the timetable data")
 
+    b = sub.add_parser("backup", help="copy the site database safely, even while it runs")
+    b.add_argument("--to", help="folder for the copies (default: backups/ beside the database)")
+    b.add_argument("--keep", type=int, default=14, help="newest copies to keep (0 = all)")
+
     args = ap.parse_args(argv)
     return {
+        "backup": cmd_backup,
         "check": cmd_check,
         "workload": cmd_workload,
         "solve": cmd_solve,

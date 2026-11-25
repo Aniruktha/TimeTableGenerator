@@ -25,7 +25,7 @@ from pydantic import BaseModel
 
 from . import baseline as baseline_mod
 from . import elsewhere, report, store, verify
-from .accounts import current_user, require_admin
+from .accounts import check_department, current_user, require_admin, scope
 from .data import Instance
 from .types import Solution
 from .store import StoreError, User
@@ -117,10 +117,28 @@ def _refuse_clashes(payload: dict[str, Any], department: str, verb: str) -> None
 def publish(body: PublishBody, user: User = Depends(require_admin)) -> dict[str, Any]:
     from .web import _lookup
 
-    inst, sol, locked = _lookup(body.result_id)
+    inst, sol, locked = _lookup(body.result_id, user)
     department = elsewhere.clean_department(body.department or inst.department)
     if not department:
         raise HTTPException(400, "say which department this timetable is for")
+    check_department(user, department)
+    known = store.get_department(department)
+    if known is None:
+        if not user.is_college_admin:
+            raise HTTPException(400, f"there is no department called {department!r} -- ask a "
+                                     f"college administrator to add it")
+        known = store.save_department(department, department)
+    department = known["code"]
+    from .web import college_check, require_college_lists
+
+    if require_college_lists():
+        found = college_check(inst)
+        unknown = found["unknown_staff"] + found["unknown_rooms"]
+        if not found["listed"] or unknown:
+            raise HTTPException(
+                400, "every teacher and room must be on the college list before publishing "
+                + (f"-- not on it: {', '.join(unknown[:10])}" if unknown
+                   else "-- the college list is empty"))
     problems = verify.verify(inst, sol)
     if problems:
         raise HTTPException(
@@ -143,24 +161,27 @@ def publish(body: PublishBody, user: User = Depends(require_admin)) -> dict[str,
             (body.title or inst.name).strip()[:120], body.note.strip()[:500], user.name,
             payload, setup, csv, html, department=department,
         )
+    store.audit(user, "published", department=department, target=f"version {meta['id']}",
+                title=meta["title"], classes=payload["summary"]["classes"])
     return {"publication": meta}
 
 
 @admin.get("")
-def versions() -> dict[str, Any]:
-    return {"publications": store.list_publications()}
+def versions(user: User = Depends(require_admin)) -> dict[str, Any]:
+    return {"publications": store.list_publications(scope(user))}
 
 
-def _get(pub_id: int) -> dict[str, Any]:
+def _get(pub_id: int, user: User) -> dict[str, Any]:
     pub = store.get_publication(pub_id)
     if pub is None:
         raise HTTPException(404, "that version no longer exists")
+    check_department(user, pub["department"])
     return pub
 
 
 @admin.post("/{pub_id}/live")
-def make_live(pub_id: int) -> dict[str, Any]:
-    pub = _get(pub_id)
+def make_live(pub_id: int, user: User = Depends(require_admin)) -> dict[str, Any]:
+    pub = _get(pub_id, user)
     # An old version was fine next to the departments of its day; theirs may
     # have changed since.
     with _going_live:
@@ -169,6 +190,8 @@ def make_live(pub_id: int) -> dict[str, Any]:
             store.set_current(pub_id)
         except StoreError as exc:
             raise HTTPException(404, str(exc)) from exc
+    store.audit(user, "made live", department=pub["department"], target=f"version {pub_id}",
+                title=pub["title"])
     return {"live": pub_id}
 
 
@@ -177,47 +200,61 @@ class WithdrawBody(BaseModel):
 
 
 @admin.post("/withdraw")
-def withdraw(body: WithdrawBody | None = None) -> dict[str, Any]:
-    store.withdraw(elsewhere.clean_department(body.department if body else ""))
+def withdraw(body: WithdrawBody | None = None,
+             user: User = Depends(require_admin)) -> dict[str, Any]:
+    department = elsewhere.clean_department(body.department if body else "")
+    if not department and not user.is_college_admin:
+        department = user.department or ""
+    check_department(user, department)
+    store.withdraw(department)
+    store.audit(user, "took down", department=department, target=department or "no department")
     return {"live": None}
 
 
 @admin.delete("/{pub_id}")
-def delete(pub_id: int) -> dict[str, Any]:
+def delete(pub_id: int, user: User = Depends(require_admin)) -> dict[str, Any]:
+    pub = _get(pub_id, user)
     try:
         store.delete_publication(pub_id)
     except StoreError as exc:
         raise HTTPException(400, str(exc)) from exc
+    store.audit(user, "deleted version", department=pub["department"],
+                target=f"version {pub_id}", title=pub["title"])
     return {"deleted": pub_id}
 
 
 @admin.get("/{pub_id}/setup")
-def setup(pub_id: int) -> dict[str, Any]:
-    pub = _get(pub_id)
+def setup(pub_id: int, user: User = Depends(require_admin)) -> dict[str, Any]:
+    pub = _get(pub_id, user)
     if not pub["setup"]:
         raise HTTPException(404, "this version was published without its setup")
     return {"instance": pub["setup"], "title": pub["title"]}
 
 
 @admin.get("/{pub_id}/timetable.csv")
-def download_csv(pub_id: int) -> Response:
-    pub = _get(pub_id)
+def download_csv(pub_id: int, user: User = Depends(require_admin)) -> Response:
+    pub = _get(pub_id, user)
     return Response(pub["csv"], media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="timetable-v{pub_id}.csv"'})
 
 
 @admin.get("/{pub_id}/timetable.html")
-def download_html(pub_id: int, download: bool = False) -> Response:
-    pub = _get(pub_id)
+def download_html(pub_id: int, download: bool = False,
+                  user: User = Depends(require_admin)) -> Response:
+    pub = _get(pub_id, user)
     headers = ({"Content-Disposition": f'attachment; filename="timetable-v{pub_id}.html"'}
                if download else {})
     return Response(pub["html"], media_type="text/html", headers=headers)
 
 
 @admin.get("/linkables")
-def linkables() -> dict[str, Any]:
-    """Teachers and classes in the live timetables, for linking accounts to."""
-    live = store.live_publications()
+def linkables(user: User = Depends(require_admin)) -> dict[str, Any]:
+    """Teachers and classes in the live timetables, for linking accounts to.
+
+    A department administrator sees their own department's.
+    """
+    live = [p for p in store.live_publications()
+            if user.is_college_admin or elsewhere.same_department(p["department"], user.department)]
     staff: dict[str, dict[str, Any]] = {}
     groups: list[dict[str, Any]] = []
     for pub in live:
@@ -246,20 +283,22 @@ def _meta(pub: dict[str, Any]) -> dict[str, Any]:
                                 "department")}
 
 
-def _teaching(live: list[dict[str, Any]], staff_id: str) -> tuple[dict | None, list, list]:
+def _teaching(live: list[dict[str, Any]], staff_id: str) -> tuple[dict | None, list, list, list]:
     """A teacher's week across every department, on one grid.
 
     The grid is the one of the department they teach most in; periods in
-    departments with other timings are placed in the slot they overlap.
+    departments with other timings are placed in the slot they overlap.  A
+    period that overlaps no slot of that grid (a Saturday, an evening) is
+    returned separately, with its own times, rather than dropped.
     """
     per = [(pub, [m for m in pub["payload"]["meetings"] if staff_id in m["staff_ids"]])
            for pub in live]
     per = [(pub, mine) for pub, mine in per if mine]
     if not per:
-        return None, [], []
+        return None, [], [], []
     home = max(per, key=lambda x: len(x[1]))[0]
     grid = home["payload"]["instance"]["grid"]
-    out = []
+    out, unplaced = [], []
     for pub, mine in per:
         to_home = elsewhere.slot_map(pub["payload"]["instance"]["grid"], grid)
         for m in mine:
@@ -270,7 +309,32 @@ def _teaching(live: list[dict[str, Any]], staff_id: str) -> tuple[dict | None, l
             if hits:
                 d, p = hits[0]
                 out.append(m | {"day": d, "period": p, "department": pub["department"]})
-    return home, out, [pb for pb, _ in per]
+            else:
+                times = {int(q["id"]): (q.get("start"), q.get("end"))
+                         for q in pub["payload"]["instance"]["grid"].get("periods", [])}
+                start, end = times.get(int(m["period"]), ("", ""))
+                unplaced.append(m | {"department": pub["department"], "start": start, "end": end})
+    return home, out, [pb for pb, _ in per], unplaced
+
+
+def _only_mine(meetings: list[dict[str, Any]], pub: dict[str, Any], group: str,
+               user: User) -> list[dict[str, Any]]:
+    """A student's own periods: their lab batch only, their electives only.
+
+    With no batch (or no electives) recorded, every batch (or elective) of the
+    class is shown, as before -- better too much than a missing lab.
+    """
+    baskets = {c["code"]: c.get("basket") for c in pub["payload"]["instance"].get("courses", [])
+               if c["group"] == group}
+    chosen = {e.casefold() for e in user.electives or []}
+    out = []
+    for m in meetings:
+        if user.batch and m.get("batches", 1) > 1 and m.get("batch") != user.batch:
+            continue
+        if chosen and baskets.get(m["course"]) and m["course"].casefold() not in chosen:
+            continue
+        out.append(m)
+    return out
 
 
 @portal.get("")
@@ -314,11 +378,22 @@ def my_timetable(group: str | None = None, staff: str | None = None,
         "meetings": [],
     }
     if user.role == "admin":
+        # A department administrator previews their own department's people.
+        mine_only = not user.is_college_admin
+        own = [p for p in live if elsewhere.same_department(p["department"], user.department)]
+        allowed_groups = {gid for gid, (_g, p) in groups.items()
+                          if not mine_only or p in own}
+        allowed_staff = ({s["id"] for p in own for s in p["payload"]["instance"]["staff"]}
+                         if mine_only else set(staff_by_id))
+        if (kind == "group" and ident not in allowed_groups) or \
+                (kind == "staff" and ident not in allowed_staff):
+            ident = next(iter(sorted(allowed_groups)), None) if kind == "group" else None
         multi = len(live) > 1
         out["choices"] = {
             "groups": [{"id": gid, "name": g["name"] + (f" ({p['department']})" if multi else "")}
-                       for gid, (g, p) in groups.items()],
-            "staff": sorted(({"id": s["id"], "name": s["name"]} for s in staff_by_id.values()),
+                       for gid, (g, p) in groups.items() if gid in allowed_groups],
+            "staff": sorted(({"id": s["id"], "name": s["name"]} for s in staff_by_id.values()
+                             if s["id"] in allowed_staff),
                             key=lambda s: s["name"].casefold()),
         }
     group_names = {gid: g["name"] for gid, (g, _) in groups.items()}
@@ -329,6 +404,8 @@ def my_timetable(group: str | None = None, staff: str | None = None,
         g, pub = groups[ident]
         mine = [m | {"department": pub["department"]}
                 for m in pub["payload"]["meetings"] if m["group"] == ident]
+        if user.role == "student":
+            mine = _only_mine(mine, pub, ident, user)
         scope = {"kind": "group", "id": ident, "name": g["name"],
                  "strength": g["strength"], "home_room": g.get("home_room"),
                  "department": pub["department"]}
@@ -337,7 +414,8 @@ def my_timetable(group: str | None = None, staff: str | None = None,
     else:
         if not ident or ident not in staff_by_id:
             return out
-        home, mine, pubs = _teaching(live, ident)
+        home, mine, pubs, unplaced = _teaching(live, ident)
+        out["unplaced"] = unplaced
         scope = {"kind": "staff", "id": ident, "name": staff_by_id[ident]["name"],
                  "departments": [p["department"] for p in pubs]}
         if home is not None:

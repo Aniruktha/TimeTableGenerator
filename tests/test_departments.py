@@ -181,7 +181,7 @@ def test_a_class_id_used_by_two_departments_is_refused():
 
 
 def _publish(admin: Client, raw: dict, title: str) -> tuple[int, dict]:
-    st, sol, _ = admin.post("/api/solve", {"instance": raw, "time": 10})
+    st, sol, _ = admin.solve({"instance": raw, "time": 10})
     assert st == 200 and sol["ok"], sol
     st, d, _ = admin.post("/api/publications",
                           {"result_id": sol["id"], "title": title, "setup": raw})
@@ -197,7 +197,7 @@ def test_two_departments_live_together(server):
     v_cs, sol_cs = _publish(admin, first_dept(), "Computing week")
     assert sol_cs["elsewhere"]["departments"] == []
 
-    st, sol_m, _ = admin.post("/api/solve", {"instance": second_dept(), "time": 10})
+    st, sol_m, _ = admin.solve({"instance": second_dept(), "time": 10})
     assert sol_m["ok"]
     shared = sol_m["elsewhere"]
     assert shared["departments"] == ["Computing"]
@@ -245,7 +245,7 @@ def test_two_departments_live_together(server):
     clash_at = next((m["day"], m["period"]) for m in mine["meetings"]
                     if m["department"] == "Mathematics")
     raw["courses"][0]["pin"] = [f"{clash_at[0]}:{clash_at[1]}"]
-    st, sol, _ = admin.post("/api/solve", {"instance": raw, "time": 10})
+    st, sol, _ = admin.solve({"instance": raw, "time": 10})
     assert sol["ok"] is False and sol["stage"] == "preflight"
     assert any("Mathematics" in p for p in sol["problems"])
 

@@ -73,10 +73,25 @@ table.wk .brk{border-left:2px solid var(--line)}
   padding:1px 5px;border-radius:5px;background:rgba(255,255,255,.7)}
 .fr{height:100%;border-radius:9px;border:1px dashed var(--line)}
 
+/* On a phone the week is one day at a time, chosen with tabs, instead of a
+   table wider than the screen. */
+.wk-narrow{display:none}
+.daytabs{display:flex;gap:6px;padding:12px 14px 4px;overflow-x:auto}
+.daytabs button{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;
+  padding:6px 12px;font-size:13px;font-weight:600;color:var(--muted)}
+.daytabs button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+@media (max-width:700px){
+  .wk-wide{display:none}
+  .wk-narrow{display:block}
+  .slot{grid-template-columns:78px 1fr;padding:9px 14px}
+  .brkline{padding-left:104px}
+}
+
 .printhead{display:none}
 @media print{
   @page{size:A4 landscape;margin:10mm}
-  .hello,.preview,.todaycard,.statsrow{display:none!important}
+  .hello,.preview,.todaycard,.statsrow,.wk-narrow{display:none!important}
+  .wk-wide{display:block!important}
   .top{display:block}
   .printhead{display:block;margin-bottom:10px}
   .printhead h1{font-size:18px}
@@ -162,8 +177,7 @@ function shownDay() {
   return {day: days[0], today: false};
 }
 
-function todayCard() {
-  const {day, today} = shownDay();
+function dayList(day, today) {
   const ps = D.grid.periods;
   const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
   let html = "", nextMarked = false, any = false;
@@ -187,12 +201,39 @@ function todayCard() {
           ${it.lines.map(l => `<span>${esc(l)}</span>`).join("")}</div></li>`;
     }
   }
+  return any ? `<ul class="slots">${html}</ul>`
+    : `<div class="empty"><b>Nothing scheduled</b><p>No periods on ${DAY_NAME[day] || day}.</p></div>`;
+}
+
+function todayCard() {
+  const {day, today} = shownDay();
   return `<div class="card todaycard">
     <div class="ch"><div class="day-h"><h2>${today ? "Today" : "Next teaching day"}</h2>
       <small>${DAY_NAME[day] || day}</small></div></div>
-    ${any ? `<ul class="slots">${html}</ul>`
-      : `<div class="empty"><b>Nothing scheduled</b><p>No periods for you on ${DAY_NAME[day] || day}.</p></div>`}
+    ${dayList(day, today)}
   </div>`;
+}
+
+let pickedDay = null;
+function narrowWeek() {
+  const {day, today} = shownDay();
+  const d = pickedDay && D.grid.days.includes(pickedDay) ? pickedDay : day;
+  return `<div class="daytabs">${D.grid.days.map(x =>
+    `<button data-day="${x}" class="${x === d ? "on" : ""}">${x}</button>`).join("")}</div>
+    <div id="daylist">${dayList(d, today && d === day)}</div>`;
+}
+
+/* Periods in another department whose times match no period here (a
+   Saturday, an evening): listed with their own times, never dropped. */
+function unplacedCard() {
+  const extra = D.unplaced || [];
+  if (!extra.length) return "";
+  return `<div class="card" style="margin-top:18px"><div class="ch"><h2>Also teaching</h2>
+      <p>In departments whose periods do not line up with the week above.</p></div>
+    <div class="scroll-x"><table class="t"><tr><th>Day</th><th>Time</th><th>Subject</th><th>Class</th><th>Room</th><th>Department</th></tr>
+    ${extra.map(m => `<tr><td>${esc(m.day)}</td><td>${esc(m.start || "")}–${esc(m.end || "")}</td>
+      <td><b>${esc(m.course)}</b> ${esc(m.title)}</td><td>${esc(gname(m.group))}</td>
+      <td>${esc(m.room)}</td><td>${esc(m.department || "")}</td></tr>`).join("")}</table></div></div>`;
 }
 
 function subjects() {
@@ -296,7 +337,8 @@ function render() {
   const heading = u.role === "admin" ? s.name : `${greet}, ${TT.firstName(u.name)}`;
   const sub = s.kind === "group"
     ? [u.role === "admin" ? "Class timetable" : s.name, s.strength ? `${s.strength} students` : "",
-       s.home_room ? `Home room ${s.home_room}` : ""].filter(Boolean).join(" · ")
+       s.home_room ? `Home room ${s.home_room}` : "",
+       u.role === "student" && u.batch ? `Lab batch ${u.batch}` : ""].filter(Boolean).join(" · ")
     : [u.role === "admin" ? "Teacher timetable" : "Your teaching week", `${s.periods} periods`,
        manyDepts() ? `in ${s.departments.join(", ")}` : ""].filter(Boolean).join(" · ");
   document.title = `${s.name} · Timetable`;
@@ -319,7 +361,9 @@ function render() {
       </div>
     </div>
     <div class="card"><div class="ch"><h2>The week</h2><p>${D.grid.days.length} days · ${D.grid.periods.length} periods a day</p></div>
-      <div class="scroll-x">${week()}</div></div>
+      <div class="scroll-x wk-wide">${week()}</div>
+      <div class="wk-narrow">${narrowWeek()}</div></div>
+    ${unplacedCard()}
     ${pub.note ? `<p style="color:var(--muted);font-size:13px;margin-top:14px">Note from the timetable office: ${esc(pub.note)}</p>` : ""}`;
 }
 
@@ -334,6 +378,14 @@ async function load() {
     emptyPage("Couldn't load the timetable", esc(e.message));
   }
 }
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-day]");
+  if (!b || !D) return;
+  pickedDay = b.dataset.day;
+  const box = b.closest(".wk-narrow");
+  if (box) box.innerHTML = narrowWeek();
+});
 
 document.addEventListener("change", (ev) => {
   if (ev.target.id !== "pick") return;

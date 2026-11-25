@@ -1,7 +1,7 @@
 # Handover: Timetable
 
 Where the project stands, how it works, what is missing, and the safe way to
-put it live. Written 2026-11-21. Keep it up to date as things change.
+put it live. Written 2026-11-21, updated 2026-11-25. Keep it up to date as things change.
 
 ---
 
@@ -28,12 +28,12 @@ It is one Python program with one SQLite database file. It runs directly
 |---|---|---|---|
 | #3 | `aniruktha/core-correctness` → `main` | Solver rules, home classrooms, re-planning, explanations | Open |
 | #4 | `aniruktha/v1-product` → #3 | Sign-in, roles, publishing, portal, Docker, deploy guide | Open |
-| #5 | `aniruktha/multi-department` → #4 | One live timetable per department, no cross-department clashes | Open |
-| — | same branch as #5, **pushed: no** | Free-period limit (H20); publish race fix; solve cap; this file | Local commits |
+| #5 | `aniruktha/multi-department` → #4 | One live timetable per department, free-period limit, publish race fix | Open |
+| — | `aniruktha/college-rollout`, off #5, **not committed or pushed** | Everything under "Unreleased: ready for a whole college" in CHANGELOG.md | Local working tree |
 
-**Merge order: push the local commits, then merge #3 → #4 → #5.** Each PR's
-base switches to `main` when the one below it merges. Then run
-`uv run pytest` on `main`: expect 92 passed.
+**Merge order: #3 → #4 → #5, then commit `aniruktha/college-rollout` and open
+a PR for it.** Each PR's base switches to `main` when the one below it merges.
+Then run `uv run pytest` on `main`: expect 151 passed.
 
 ---
 
@@ -52,11 +52,13 @@ base switches to `main` when the one below it merges. Then run
 | `src/ttgen/web.py` | The web API: solve, inspect, samples, saved setups |
 | `src/ttgen/publish.py` | Publishing, versions, going live, the teacher/student portal |
 | `src/ttgen/accounts.py` | Sign-in, sessions, roles, the user admin API, login throttling |
-| `src/ttgen/store.py` | The SQLite database: users, sessions, publications |
+| `src/ttgen/store.py` | The SQLite database: accounts, publications, saved setups, drafts, departments, college lists, holds, activity. Numbered migrations |
+| `src/ttgen/jobs.py` | The queue that generating runs in, in the background |
+| `src/ttgen/college.py` | Checks a setup's teachers and rooms against the college list |
 | `src/ttgen/settings.py` | Settings from environment variables (`TTGEN_*`) |
-| `src/ttgen/cli.py` | The `tt` command: `check`, `workload`, `solve`, `serve`, `user` |
-| `src/ttgen/static/` | The pages: `index.html` (Build), `published.html`, `people.html`, `portal.html`, `login.html` |
-| `tests/` | 92 tests: solver rules, the site over real HTTP, departments, free periods, safety |
+| `src/ttgen/cli.py` | The `tt` command: `check`, `workload`, `solve`, `serve`, `user`, `backup` |
+| `src/ttgen/static/` | The pages: `index.html` (Build), `published.html`, `people.html`, `college.html`, `portal.html`, `login.html` |
+| `tests/` | 151 tests: solver rules, the site over real HTTP, departments, roles, college list, students, free periods, safety |
 | `data/` | Example setups. `amcs_sem2.yaml` is transcribed from the real AMCS Sem-2 timetable |
 | `docs/USER_GUIDE.md`, `docs/DEPLOY.md` | For the timetable office, and for whoever runs the server |
 
@@ -104,7 +106,7 @@ The rule list with numbers is in `README.md` ("Hard constraints").
   cannot run out of memory and take the portal down.
 
 **Tested**
-- 92 automated tests pass.
+- 151 automated tests pass.
 - On a local server:
   - a 32-step end-to-end test
   - a two-department test
@@ -116,43 +118,63 @@ The rule list with numbers is in `README.md` ("Hard constraints").
 
 ## 5. Not done yet, most important first
 
-### Must fix before real students use it
+Built on 2026-11-25 and no longer on this list: department administrators,
+the college list of teachers and rooms, college-wide holds, the activity log,
+drafts that survive a restart, background generation, student batches and
+electives, `tt backup`, and `tt solve --live`. See CHANGELOG.md.
+
+### Must do before real students use it
 1. **Docker has never been run.** It needs installing (sudo). Run the steps in
    `docs/DEPLOY.md` once on a test machine.
 2. **HTTPS.** Put Caddy, nginx or the college proxy in front, then set
    `TTGEN_SECURE_COOKIES=1`. Without it passwords cross the network in clear.
-3. **Backups are not automatic.** Add a nightly job (commands in DEPLOY.md),
-   keep copies off the server, and **try one restore**.
-4. **Real data.** Only AMCS Semester 2 is entered. Every department and
-   semester must be entered. A teacher or room shared between departments needs
-   **exactly the same ID** everywhere; class IDs must be unique across the
-   college.
-5. **The free-period rule vs AMCS.** With 8 periods a day, AMCS classes have
+3. **Schedule the backup.** `tt backup` exists; add the nightly cron line from
+   DEPLOY.md, copy the backups off the server, and **try one restore**.
+4. **Fill the College page.** Add every department, then import the college
+   list of teachers and rooms with the IDs every department will use. Once it
+   is complete, set `TTGEN_REQUIRE_COLLEGE_LIST=1`.
+5. **Real data.** Only AMCS Semester 2 is entered. Class IDs must be unique
+   across the college.
+6. **The free-period rule vs AMCS.** With 8 periods a day, AMCS classes have
    6–7 free periods. To meet "at most 2", either drop the 16:20 period (tested:
    works) or add ~5 taught periods per class (library, tutorial, mentoring)
    with a teacher for each. This is a decision for the department, not code.
+7. **An outside security review**, and the college's sign-off on holding
+   student names and roll numbers. Neither has happened.
 
-### Should build before the whole college uses it
-6. **Department administrators.** Today every admin can change every department.
-7. **Student batch and elective links.** Today a student sees their whole
-   class, including lab batches and electives they don't attend.
-8. **College-wide common slots** (open electives, common hours across
-   departments).
-9. **Activity log.** Only "who published" is recorded today.
-10. **Unpublished results live in memory.** A restart loses a generated but
-    unpublished timetable; generate again.
+### Not checked yet
+- The phone layout of the portal (one day at a time) is written but has not
+  been looked at on a phone or at phone width.
+- The "Add from college list" dialog in Build and the People form's batch and
+  electives fields have not been clicked through in a browser. Their server
+  side is covered by tests.
+- Nothing has been load-tested with a whole college signing in at once.
+
+### Still missing
+8. **Open electives and common lectures across classes or departments.** A
+   subject belongs to one class. College-wide holds only keep a time empty.
+9. **Joint solving.** Departments are fitted one after another around those
+   already live. If a later department cannot fit, an earlier one must be
+   taken down and regenerated by hand.
+10. **Different numbers of periods on different days** (a half Saturday) needs
+    blocked slots as a workaround.
+11. **Teacher logins and departments.** A teacher login made by a college
+    administrator without choosing a department is managed only by college
+    administrators. Choose the teacher's home department when adding them if
+    the department office should be able to reset their password.
 
 ### Can wait
 - Email, notifications, "forgot password" by email (admins reset passwords
   today).
 - College single sign-on, two-factor sign-in, calendar (.ics) export.
-- `tt solve` on the command line ignores other departments; use the website.
 - Very big setups: 20 classes took 3 minutes and 1.9 GB and gave weaker
   results. Keep one setup to about 4–8 classes.
-- An outside security review: none has been done.
+- The sign-in brake and the generation queue live in memory; a restart
+  clears them.
 
 ### Rules for running it
-- Run **one** server process. The publish lock depends on it.
+- Run **one** server process. A second one on the same database refuses to
+  start.
 - Publish the departments that share the most teachers **first**. Each later
   department fits around the ones already live.
 
@@ -160,10 +182,14 @@ The rule list with numbers is in `README.md` ("Hard constraints").
 
 ## 6. The road to live
 
-1. **Code.** Push the local commits, merge #3 → #4 → #5, run `uv run pytest`.
+1. **Code.** Merge #3 → #4 → #5, commit and merge `aniruktha/college-rollout`,
+   run `uv run pytest`.
 2. **Server.** 4+ cores, 4 GB+ RAM. Install Docker. `cp .env.example .env`,
    set `TTGEN_ORG_NAME`. `docker compose up -d --build`. Create the
-   administrator **before** the site is reachable from outside.
+   college administrator **before** the site is reachable from outside.
+   Then on the College page add the departments and import the teacher and
+   room lists, and on People give each department's office an administrator
+   account with its department.
 3. **Network.** HTTPS, only port 443 open, `TTGEN_SECURE_COOKIES=1`.
 4. **Backups.** Nightly backup off the server; one practice restore.
 5. **Pilot.** AMCS only.
@@ -172,11 +198,12 @@ The rule list with numbers is in `README.md` ("Hard constraints").
    - Give a few teachers and one class logins for a week; collect problems.
 6. **Expand.** Next department with matching teacher and room IDs: generate,
    check, publish. Repeat.
-7. **Before going college-wide**, build items 6–8 of section 5.
+7. **Before going college-wide**, settle items 8–9 of section 5 with the
+   departments that share electives.
 
-**Verdict.** Safe for a supervised pilot with one or a few departments, once
-HTTPS and backups are in place. Not yet for the whole college running
-unattended.
+**Verdict.** Ready for a supervised roll-out department by department, once
+HTTPS, scheduled backups and the college list are in place. Departments that
+share open electives still need those slots agreed by hand.
 
 ---
 
@@ -184,7 +211,7 @@ unattended.
 
 ```bash
 uv sync                                   # install
-uv run pytest                             # all tests (expect 92 passed)
+uv run pytest                             # all tests (expect 151 passed)
 uv run tt --data data/amcs_sem2.yaml check     # find impossibilities
 uv run tt --data data/amcs_sem2.yaml solve --time 60
 uv run tt serve --port 8000               # the site (see DEPLOY.md for real use)

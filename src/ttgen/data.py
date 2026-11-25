@@ -10,6 +10,7 @@ this stays tractable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
@@ -313,18 +314,80 @@ def _optional_int(raw: Any, where: str) -> int | None:
     return value
 
 
+def _clock(raw: Any, where: str) -> int:
+    """``"08:30"`` -> minutes after midnight, refusing anything else."""
+    text = str(raw).strip()
+    hh, sep, mm = text.partition(":")
+    if not (sep and hh.isdigit() and mm.isdigit() and len(mm) == 2
+            and int(hh) < 24 and int(mm) < 60):
+        raise InstanceError(f"{where}: {raw!r} is not a time like 08:30")
+    return int(hh) * 60 + int(mm)
+
+
+def _grid(g: dict) -> Grid:
+    """Build the week from a setup's ``grid`` and refuse one that makes no sense.
+
+    Period times matter beyond printing: other departments' bookings are
+    matched by clock time, so a period with no real time would silently stop
+    shared teachers and rooms from being protected.
+    """
+    default = Grid()
+    days = [str(d).strip().upper() for d in g.get("days", default.days)]
+    if not days:
+        raise InstanceError("grid: the week needs at least one day")
+    if len(set(days)) != len(days):
+        raise InstanceError(f"grid: a day is listed twice in {days}")
+
+    if "periods" in g:
+        periods, times = [], {}
+        for p in g["periods"]:
+            try:
+                pid = int(p["id"])
+            except (KeyError, TypeError, ValueError):
+                raise InstanceError(f"grid: every period needs a whole-number id, got {p!r}") from None
+            if pid in times:
+                raise InstanceError(f"grid: period {pid} is listed twice")
+            where = f"grid: period {pid}"
+            start, end = _clock(p.get("start"), where), _clock(p.get("end"), where)
+            if start >= end:
+                raise InstanceError(f"{where} must end after it starts "
+                                    f"({p.get('start')}-{p.get('end')})")
+            periods.append(pid)
+            times[pid] = (str(p["start"]).strip(), str(p["end"]).strip())
+        if not periods:
+            raise InstanceError("grid: the day needs at least one period")
+        spans = sorted((_clock(s, ""), _clock(e, ""), pid) for pid, (s, e) in times.items())
+        for (_s1, e1, a), (s2, _e2, b) in pairwise(spans):
+            if s2 < e1:
+                raise InstanceError(f"grid: periods {a} and {b} overlap in time")
+    else:
+        periods, times = list(default.periods), dict(default.times)
+
+    if "blocks" in g:
+        blocks, used = [], set()
+        for b in g["blocks"]:
+            pair = tuple(int(x) for x in b)
+            if len(pair) != 2:
+                raise InstanceError(f"grid: a lab block is two periods, got {list(b)}")
+            missing = [p for p in pair if p not in times]
+            if missing:
+                raise InstanceError(f"grid: lab block {list(pair)} uses period {missing[0]}, "
+                                    f"which is not in the day")
+            if periods.index(pair[1]) != periods.index(pair[0]) + 1:
+                raise InstanceError(f"grid: lab block {list(pair)} must be two adjacent "
+                                    f"periods, in order")
+            if used & set(pair):
+                raise InstanceError(f"grid: lab block {list(pair)} overlaps another block")
+            used |= set(pair)
+            blocks.append(pair)
+    else:
+        blocks = [b for b in default.blocks if b[0] in times and b[1] in times]
+
+    return Grid(days=days, periods=periods, times=times, blocks=blocks)
+
+
 def from_dict(raw: dict) -> Instance:
-    g = raw.get("grid") or {}
-    grid = Grid(
-        days=[d.upper() for d in g.get("days", Grid().days)],
-        periods=[int(p["id"]) for p in g["periods"]] if "periods" in g else Grid().periods,
-        times=(
-            {int(p["id"]): (p["start"], p["end"]) for p in g["periods"]}
-            if "periods" in g
-            else Grid().times
-        ),
-        blocks=[tuple(b) for b in g["blocks"]] if "blocks" in g else Grid().blocks,
-    )
+    grid = _grid(raw.get("grid") or {})
 
     rooms: dict[str, Room] = {}
     for r in raw.get("rooms", []):

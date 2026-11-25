@@ -201,3 +201,8 @@ dialog.dlg::backdrop{background:rgba(20,24,40,.45);backdrop-filter:blur(2px)}
   .page{padding:0;max-width:none}
   .card{box-shadow:none}
 }
+
+/* which department(s) an administrator is working on */
+.tb-dept{font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;
+  background:var(--brand-soft);color:var(--brand-ink);white-space:nowrap;margin-left:8px}
+@media (max-width:700px){.tb-dept{display:none}}

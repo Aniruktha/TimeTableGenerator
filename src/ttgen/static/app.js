@@ -164,8 +164,12 @@ const TT = (() => {
       <button class="tb-burger" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <a class="tb-brand" href="${u.home}">${MARK}<span class="tb-name"><b>${esc(status.product)}</b>
         <span>${esc(status.org)}</span></span></a>
-      <nav class="tb-nav">${(NAV[u.role] || []).map(([k, href, label]) =>
+      <nav class="tb-nav">${[...(NAV[u.role] || []),
+        ...(u.role === "admin" ? [["college", "/admin/college", "College"]] : [])].map(([k, href, label]) =>
         `<a href="${href}" class="${k === active ? "on" : ""}">${label}</a>`).join("")}</nav>
+      ${u.role === "admin" ? `<span class="tb-dept" title="${u.college_admin
+        ? "You work on every department" : "You work on this department"}">${
+        u.college_admin ? "All departments" : esc(u.department)}</span>` : ""}
       <div class="tb-sp"></div>
       <div class="tb-user">
         <button class="tb-me" aria-haspopup="menu"><span class="avatar">${esc(initials(u.name))}</span>
@@ -173,7 +177,8 @@ const TT = (() => {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
         <div class="menu" role="menu" hidden>
           <div class="mhead"><span class="avatar lg">${esc(initials(u.name))}</span>
-            <div><b>${esc(u.name)}</b><span>${ROLE[u.role]} · ${esc(u.username)}</span></div></div>
+            <div><b>${esc(u.name)}</b><span>${u.college_admin ? "College administrator"
+              : u.role === "admin" ? `${esc(u.department)} administrator` : ROLE[u.role]} · ${esc(u.username)}</span></div></div>
           <button data-act="pw">Change password</button>
           <button data-act="out" class="danger">Sign out</button>
         </div>

@@ -32,6 +32,42 @@ has. After **Generate**, look through the class, teacher and room views. You
 can click a period to lock it in place or move it, then re-plan; everything
 else stays where it is.
 
+Generating runs in the background. The page shows how long it has been
+going and, if other departments are generating, your place in the queue.
+**Stop** ends the search and keeps the best timetable found so far. A
+generated timetable is kept for 14 days, so you can publish it later, even
+after the server restarts. If you close the page with unsaved work, Build
+offers to bring it back next time.
+
+### Two kinds of administrator
+
+- A **department administrator** works on one department: its setups, its
+  timetable versions, and its teachers' and students' logins. Everything
+  they build belongs to their department.
+- A **college administrator** works on every department, and also keeps the
+  **College** page: the departments, the college list of teachers and rooms,
+  college-wide holds, and the other administrators.
+
+A college administrator makes a department administrator on **People**: add
+a person with the role Administrator and choose their department. Leaving
+the department blank makes another college administrator. There must always
+be at least one.
+
+### The College page
+
+- **Departments**: add each department once, with a short name such as
+  `AMCS`. Build and Publish then offer it in a menu.
+- **Teachers** and **Rooms**: the college's list, each with a fixed ID.
+  Import them from a CSV (a blank template is offered) or add them one at a
+  time. Mark someone as left instead of deleting them.
+- **College-wide holds**: a day and a time range when no department may
+  timetable anything, such as an assembly. It applies to timetables
+  generated from then on; live ones are not changed.
+- **Activity**: who published, took down, saved, or changed an account, and
+  failed sign-ins. A department administrator sees their own department's.
+
+Department administrators can read the lists and holds but not change them.
+
 ### Publish it
 
 Press **Publish…**, check the department, and give it a title people will
@@ -69,7 +105,11 @@ J510 (16)".
 
 - **The same teacher or room must have the same ID in every department.**
   That is how the generator knows two setups mean the same person or room.
-  The class IDs must be different in every department.
+  The class IDs must be different in every department. To get this right,
+  add shared teachers and rooms with **Add from college list** on the
+  Teachers and Rooms steps instead of typing them. **Check for problems**
+  and the result page warn about anyone who is not on the college list, or
+  who looks like someone on it under a different ID.
 - A shared teacher's daily limit and longest run of back-to-back periods
   count their periods in every department.
 - Departments with different bell timings are matched by clock time: a
@@ -94,6 +134,11 @@ in action.
   one login.
 - **Import students (CSV)** takes a file with the columns `roll_no, name,
   class`. `class` can be the class name or its id; the dialog lists them.
+  Two optional columns say what each student actually attends: `batch`
+  (their lab batch number) and `electives` (subject codes separated by
+  `;`). A student with these sees only their own batch and electives; one
+  without sees every batch and elective of the class. Add a `department`
+  column if two departments have a class with the same name.
 - **+ Add a person** adds a single login of any role.
 
 New logins get a temporary password that is shown **once**. Hand it out, or
@@ -101,6 +146,9 @@ use **Download list** to get a CSV to print slips from. Everyone sets their
 own password the first time they sign in. From the **•••** menu on a person
 you can edit their name or class, reset their password, disable their login,
 or delete it.
+
+A login must point at a real teacher (in a live timetable or on the college
+list) or a real class (in a live timetable); anything else is refused.
 
 A login is linked to a teacher or class *in the live timetable*. If a later
 version drops that teacher or class, the person's row is flagged "not in live

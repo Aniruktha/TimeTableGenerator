@@ -249,6 +249,8 @@ table.tt td.sel{box-shadow:inset 0 0 0 3px var(--brand)!important}
     <div class="spinner"></div>
     <h3 id="ovtitle">Working…</h3>
     <p id="ovtext"></p>
+    <p id="ovprog" style="margin-top:8px;font-variant-numeric:tabular-nums"></p>
+    <button class="btn" id="ovstop" hidden style="margin-top:14px">Stop — keep the best so far</button>
   </div>
 </div>
 
@@ -284,6 +286,9 @@ function blankSetup() {
 }
 
 let S = blankSetup();
+let ME = null;          // the signed-in administrator
+let DEPTS = [];         // departments this administrator can pick
+let opened = null;      // {title, department, version} of the saved setup being edited
 let step = 0;
 let result = null;      // last solve response
 let tab = "classes";
@@ -440,7 +445,90 @@ function working(title, text) {
   $("ovtext").textContent = text || "";
   $("overlay").hidden = false;
 }
-const done = () => { $("overlay").hidden = true; };
+const done = () => {
+  $("overlay").hidden = true; $("ovstop").hidden = true; $("ovprog").textContent = "";
+};
+
+/* Generating runs on the server in the background: /api/solve answers with a
+   job, and the page asks how it is going until the answer is ready. */
+let runningJob = null;
+
+async function getJSON(path) {
+  const r = await fetch(path);
+  const data = await r.json().catch(() => ({detail: "the server sent something unreadable"}));
+  if (!r.ok) throw Object.assign(new Error(data.detail || "something went wrong"), {status: r.status});
+  return data;
+}
+
+function showProgress(d) {
+  const p = $("ovprog");
+  if (d.stopping) p.textContent = "Stopping…";
+  else if (d.state === "queued")
+    p.textContent = d.position > 1
+      ? `Waiting for ${d.position - 1} other timetable${d.position > 2 ? "s" : ""} to finish first…`
+      : "Waiting for the timetable being made now to finish…";
+  else {
+    const left = Math.max(0, Math.round(d.time_limit - d.elapsed));
+    p.textContent = `${Math.round(d.elapsed)}s so far — at most ${left}s more`;
+  }
+}
+
+async function waitForJob(first) {
+  let d = first, misses = 0;
+  runningJob = d.job;
+  $("ovstop").hidden = false; $("ovstop").disabled = false;
+  try {
+    while (d.state === "queued" || d.state === "running") {
+      showProgress(d);
+      await new Promise(r => setTimeout(r, 1500));
+      try { d = await getJSON(`/api/jobs/${first.job}`); misses = 0; }
+      catch (e) {
+        // a dropped connection is retried; a job the server no longer knows is not
+        if (e.status === 404 || ++misses > 5) throw e;
+      }
+    }
+  } finally { runningJob = null; }
+  if (d.state === "done") return d.result;
+  if (d.state === "cancelled") return {ok: false, stage: "search", status: "CANCELLED"};
+  throw new Error(d.detail || "generating failed on the server");
+}
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-college]");
+  if (b) pickFromCollege(b.dataset.college);
+});
+
+// every edit, not only step changes, counts as unsaved work
+document.addEventListener("input", () => { if (step > 0) autosave(); });
+document.addEventListener("change", () => { if (step > 0) autosave(); });
+
+$("ovstop").addEventListener("click", async () => {
+  if (!runningJob) return;
+  $("ovstop").disabled = true;
+  $("ovprog").textContent = "Stopping…";
+  await fetch(`/api/jobs/${runningJob}/cancel`, {method: "POST"}).catch(() => {});
+});
+
+/* Unsaved work survives a closed tab or an expired sign-in: the setup is
+   kept in this browser until it is saved or replaced. Browser storage may be
+   unavailable (private windows); then this simply does nothing. */
+const AUTOSAVE = "tt.build.unsaved";
+let autosaveTimer = null;
+function autosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    try { localStorage.setItem(AUTOSAVE, JSON.stringify({at: Date.now(), setup: S})); }
+    catch (_) { /* storage unavailable */ }
+  }, 400);
+}
+function unsavedWork() {
+  try {
+    const got = JSON.parse(localStorage.getItem(AUTOSAVE) || "null");
+    return got && got.setup && (got.setup.rooms || []).length + (got.setup.courses || []).length
+      ? got : null;
+  } catch (_) { return null; }
+}
+function forgetUnsaved() { try { localStorage.removeItem(AUTOSAVE); } catch (_) {} }
 
 /* ============================================================ networking */
 
@@ -495,9 +583,10 @@ const IMPORTS = {
     example: ["Room 101","classroom","60",""],
     example2: ["Lab A","lab","30","python;java"],
     hint: "<code>type</code> is <code>classroom</code> or <code>lab</code>. " +
-          "<code>facilities</code> is optional, separate several with <code>;</code>.",
+          "<code>facilities</code> is optional, separate several with <code>;</code>. " +
+          "An optional <code>id</code> column keeps the college's id for each room.",
     make: (r, taken) => ({
-      id: slug(r.name || r.id, taken),
+      id: r.id ? r.id.trim() : slug(r.name, taken),
       kind: (r.type || "classroom").toLowerCase() === "lab" ? "lab" : "classroom",
       capacity: +r.seats || 40,
       facilities: (r.facilities || "").split(";").map(x=>x.trim()).filter(Boolean),
@@ -510,9 +599,10 @@ const IMPORTS = {
     example2: ["Deepak N","visiting","MON;WED","4", ""],
     hint: "<code>type</code> is <code>regular</code>, <code>visiting</code> or " +
           "<code>other_dept</code>. <code>unavailable</code> lists whole days " +
-          "they cannot come, separated by <code>;</code>.",
+          "they cannot come, separated by <code>;</code>. An optional <code>id</code> " +
+          "column keeps the college's id for each teacher.",
     make: (r, taken) => ({
-      id: slug(r.name, taken),
+      id: r.id ? r.id.trim() : slug(r.name, taken),
       name: r.name,
       kind: ({visiting:"visiting", other_dept:"other_dept"})[(r.type||"").toLowerCase()] || "internal",
       unavailable: (r.unavailable || "").split(";").map(x=>x.trim().toUpperCase())
@@ -569,6 +659,60 @@ const IMPORTS = {
     },
   },
 };
+
+/* The college list: teachers and rooms with the ids every department uses. */
+function collegeButton(kind) {
+  return `<div class="note info" style="margin-bottom:16px"><span class="ico">&#9733;</span><span>
+    ${kind === "staff" ? "Teachers who also work in other departments" : "Rooms other departments also use"}
+    must have the same id everywhere — pick them from the college list so they do.
+    <button class="btn tiny" data-college="${kind}" style="margin-left:6px">Add from college list…</button></span></div>`;
+}
+
+async function pickFromCollege(kind) {
+  let list;
+  try { list = (await TT.api(`/api/college/${kind === "staff" ? "staff" : "rooms"}`))[kind === "staff" ? "staff" : "rooms"]; }
+  catch (e) { return toast("Could not load the college list: " + e.message, true); }
+  const have = new Set(S[kind].map(x => x.id.toLowerCase()));
+  const avail = list.filter(x => x.active && !have.has(x.id.toLowerCase()));
+  if (!list.length) return toast("The college list is empty — a college administrator fills it on the College page.", true);
+  if (!avail.length) return toast("Everyone on the college list is already here.");
+  const label = (x) => kind === "staff"
+    ? `${esc(x.name)} <span style="color:var(--muted)">${esc(x.id)}${x.department ? " · " + esc(x.department) : ""}</span>`
+    : `${esc(x.id)} <span style="color:var(--muted)">${x.kind === "lab" ? "Lab" : "Classroom"} · ${x.capacity} seats</span>`;
+  const picked = await TT.dialog({
+    title: kind === "staff" ? "Add teachers from the college list" : "Add rooms from the college list",
+    wide: true,
+    body: `<input class="input" name="q" type="search" placeholder="Search…" style="margin-bottom:10px">
+      <div style="max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 10px">
+      ${avail.map((x, i) => `<label data-row="${esc((x.name || "") + " " + x.id).toLowerCase()}"
+        style="display:flex;gap:8px;align-items:center;padding:5px 0">
+        <input type="checkbox" name="pick" value="${i}"> ${label(x)}</label>`).join("")}</div>`,
+    onOpen: (d) => {
+      const q = d.querySelector("[name=q]");
+      q.oninput = () => d.querySelectorAll("[data-row]").forEach(el =>
+        el.hidden = !el.dataset.row.includes(q.value.trim().toLowerCase()));
+    },
+    actions: [{label: "Cancel"}, {label: "Add selected", kind: "primary", run: (d) =>
+      [...d.querySelectorAll("[name=pick]:checked")].map(c => avail[+c.value])}],
+  });
+  if (!picked || !picked.length) return;
+  for (const x of picked) {
+    S[kind].push(kind === "staff"
+      ? {id: x.id, name: x.name, kind: x.kind, unavailable: [], max_periods_per_day: 6, max_consecutive: 0}
+      : {id: x.id, kind: x.kind, capacity: x.capacity, facilities: x.facilities || []});
+  }
+  toast(`Added ${picked.length}.`);
+  render();
+}
+
+function collegeNote(c) {
+  if (!c || !c.warnings || !c.warnings.length) return "";
+  const more = c.warnings.length - 8;
+  return `<div class="note warn" style="margin-top:10px"><span class="ico">&#9733;</span><span>
+    <b>Check these against the college list</b> — a shared teacher or room under the wrong id
+    is not protected from clashes with other departments:<br>
+    ${c.warnings.slice(0, 8).map(esc).join("<br>")}${more > 0 ? `<br>…and ${more} more` : ""}</span></div>`;
+}
 
 function templateCSV(key) {
   const c = IMPORTS[key];
@@ -665,11 +809,39 @@ function render() {
     viewStart, viewRooms, viewTeachers, viewClasses, viewSubjects, viewGenerate
   ][step]();
   nav();
-  if (step === 0) { loadSamples(); loadSaved(); }
+  if (step === 0) { loadSamples(); loadSaved(); offerUnsaved(); }
+  else autosave();
   window.scrollTo({top:0, behavior:"smooth"});
 }
 
 /* ------------------------------------------------------------- 1. start */
+
+/* A department administrator always works on their own department; a college
+   administrator picks one of the college's departments. */
+function deptPicker(attrs) {
+  if (ME && !ME.college_admin)
+    return `<select ${attrs} disabled><option>${esc(ME.department)}</option></select>`;
+  const codes = DEPTS.filter(d => d.active).map(d => d.code);
+  const cur = S.department || "";
+  const extra = cur && !codes.some(c => c.toLowerCase() === cur.toLowerCase())
+    ? `<option value="${esc(cur)}" selected>${esc(cur)} (not on the college list yet)</option>` : "";
+  return `<select ${attrs}><option value="">— choose a department —</option>${extra}${
+    DEPTS.filter(d => d.active).map(d => `<option value="${esc(d.code)}" ${
+      d.code.toLowerCase() === cur.toLowerCase() ? "selected" : ""}>${esc(d.code)}${
+      d.name && d.name !== d.code ? " — " + esc(d.name) : ""}</option>`).join("")}</select>`;
+}
+
+function offerUnsaved() {
+  const got = unsavedWork();
+  const box = $("unsaved");
+  if (!box) return;
+  if (!got || JSON.stringify(got.setup) === JSON.stringify(S)) { box.innerHTML = ""; return; }
+  const when = new Date(got.at).toLocaleString();
+  box.innerHTML = `<div class="note warn"><span class="ico">&#8635;</span><span>
+    <b>You have unsaved work from ${esc(when)}</b> — “${esc(got.setup.name || "untitled")}”.
+    <button class="btn tiny" data-unsaved="restore">Bring it back</button>
+    <button class="btn tiny" data-unsaved="drop">Throw it away</button></span></div>`;
+}
 
 function viewStart() {
   return `<div class="card">
@@ -679,6 +851,7 @@ function viewStart() {
          works out a weekly timetable where nobody is double-booked. Five short steps.</p>
     </div>
     <div class="inner">
+      <div id="unsaved"></div>
       <div class="sec-title">Never done this before?</div>
       <div class="note info"><span class="ico">&#128161;</span>
         <span>Load a ready-made example, press <b>Generate</b>, and see what comes out.
@@ -698,8 +871,7 @@ function viewStart() {
       </div>
       <div class="f" style="max-width:420px;margin-top:18px">
         <label>Department</label>
-        <input type="text" data-set="department" value="${esc(S.department || "")}" maxlength="60"
-          placeholder="e.g. AMCS">
+        ${deptPicker('data-set="department"')}
         <p class="help">Each department has its own live timetable. Teachers and rooms
           that other departments also use are kept clear of the periods they already
           have there — give a shared teacher or room the same ID in every department.</p>
@@ -763,6 +935,7 @@ function viewRooms() {
          <b>Lab</b> — practical subjects will only ever be put in those.</p>
     </div>
     <div class="inner">
+      ${collegeButton("rooms")}
       ${S.rooms.length ? `<table class="list">
         <tr><th>Room</th><th>Type</th><th class="num">Seats</th><th>Facilities</th><th></th></tr>
         ${rows}</table>`
@@ -821,6 +994,7 @@ function viewTeachers() {
          will work around them.</p>
     </div>
     <div class="inner">
+      ${collegeButton("staff")}
       ${S.staff.length ? `<table class="list">
         <tr><th>Name</th><th>Type</th><th class="num">Max periods/day</th>
             <th class="num">Max in a row</th><th>Days off</th><th></th></tr>${rows}</table>`
@@ -1146,6 +1320,13 @@ const TABS = {
 
 /* What other departments' live timetables already gave our shared teachers
    and rooms -- the periods this timetable had to keep clear of. */
+function sharedWarnings(e) {
+  if (!e || !e.warnings || !e.warnings.length) return "";
+  return `<div class="note warn" style="margin-top:10px"><span class="ico">!</span><span>
+    <b>Other departments' bookings may not all have been matched:</b><br>
+    ${e.warnings.map(esc).join("<br>")}</span></div>`;
+}
+
 function sharedNote(e, plain) {
   if (!e || !e.departments.length) return "";
   const who = [...e.staff.map(s => `${esc(s.name)} (${s.periods})`),
@@ -1174,7 +1355,7 @@ function showResult() {
       <button class="btn primary" id="publish" ${clean && !pending ? "" : "disabled"}
         title="${clean ? (pending ? "Re-plan first: you have changes waiting" : "Show this to students and teachers") : "This timetable failed the independent check"}">Publish&hellip;</button>
     </div>
-    ${sharedNote(d.elsewhere)}
+    ${sharedNote(d.elsewhere)}${sharedWarnings(d.elsewhere)}${collegeNote(d.college)}
     ${pending ? `<div class="pendbar"><span>&#9998; You asked to move <b>${pending}</b>
       period${pending===1?"":"s"}. Re-planning keeps everything else where it is unless it has to move.</span>
       <div class="spacer"></div>
@@ -1448,13 +1629,15 @@ async function runSolve(checkOnly) {
       if (d.elsewhere && d.elsewhere.departments.length)
         $("genmsg").insertAdjacentHTML("beforeend", `<div class="note info" style="margin-top:10px"><span class="ico">&#8644;</span>
           <span>${sharedNote(d.elsewhere, true)}</span></div>`);
+      $("genmsg").insertAdjacentHTML("beforeend", sharedWarnings(d.elsewhere) + collegeNote(d.college));
       return;
     }
     const effortNow = document.querySelector("#effort") ? effort : (runSolve.lastEffort || 60);
     runSolve.lastEffort = effortNow;
     const base = baselineRows();
-    const d = await api("/api/solve", {instance: S, time: effortNow,
+    const started = await api("/api/solve", {instance: S, time: effortNow,
       seed: Math.floor(Math.random()*1e6), baseline: base.length ? base : null});
+    const d = started.job ? await waitForJob(started) : started;
     if (!d.ok) {
       // a re-plan started from the results page: go back to Generate to explain
       if (!$("genmsg")) { result = null; step = 5; render(); }
@@ -1471,6 +1654,8 @@ async function runSolve(checkOnly) {
         : `<div class="note bad"><span class="ico">&#9888;</span><span>
         ${d.status === "INFEASIBLE"
           ? "<b>No timetable exists for this data.</b> Something contradicts something else — the most common causes are a teacher with more hours than they have free slots, or too few rooms of one kind at the same time."
+          : d.status === "CANCELLED"
+          ? "<b>Stopped before a timetable was found.</b> Generate again and give it longer."
           : "<b>Ran out of time.</b> Try the Thorough setting, or reduce how tightly packed the week is."}</span></div>`;
       return;
     }
@@ -1495,7 +1680,15 @@ document.body.addEventListener("click", async (ev) => {
     "[data-tab],#back,#again,#btncheck,#btngen,#save,#download,#open,#reset," +
     "[data-pick],[data-act],#replan,[data-close],[data-unlockall],[data-loadprev]," +
     "[data-forgetprev],[data-unforbid]");
-  if (!t) return;
+  if (!t) {
+    const u = ev.target.closest("[data-unsaved]");
+    if (!u) return;
+    if (u.dataset.unsaved === "restore") {
+      const got = unsavedWork();
+      if (got) { S = normalise(got.setup); result = null; editing = null; step = 1; render(); }
+    } else { forgetUnsaved(); offerUnsaved(); }
+    return;
+  }
 
   /* the result grid: lock a period, or ask for it to move */
   if (t.dataset.pick) {
@@ -1611,7 +1804,9 @@ document.body.addEventListener("click", async (ev) => {
   if (t.id === "save")     return saveToSite();
   if (t.id === "reset") {
     if (!confirm("Clear everything and start again?")) return;
-    S = blankSetup(); step = 0; result = null; editing = null; return render();
+    S = blankSetup(); opened = null; step = 0; result = null; editing = null;
+    if (ME && !ME.college_admin) S.department = ME.department;
+    return render();
   }
 
   /* generate */
@@ -1767,7 +1962,10 @@ async function openStored(kind, id) {
     const r = await fetch(`/api/${kind}/${encodeURIComponent(id)}`);
     if (!r.ok) throw new Error("it is no longer there");
     const d = await api("/api/parse", {yaml: await r.text()});
-    S = normalise(d.instance); result = null; editing = null; step = 1; render();
+    S = normalise(d.instance); result = null; editing = null; step = 1;
+    const version = r.headers.get("X-Setup-Version");
+    opened = version ? {title: S.name, department: S.department || "", version: +version} : null;
+    render();
   } catch (e) { toast("Could not open that: " + e.message, true); }
   finally { done(); }
 }
@@ -1779,7 +1977,7 @@ async function loadSaved() {
     const {saved} = await (await fetch("/api/saved")).json();
     el.innerHTML = saved.length ? saved.map(x => `<div class="libitem">
         <div class="who"><b>${esc(x.name)}</b>
-          <span class="meta">${x.groups} class${x.groups===1?"":"es"} ·
+          <span class="meta">${ME && ME.college_admin ? `${esc(x.department || "No department")} · ` : ""}${x.groups} class${x.groups===1?"":"es"} ·
             ${x.courses} subjects · ${x.staff} teachers · ${x.rooms} rooms</span></div>
         <button class="btn tiny" data-open-saved="${esc(x.id)}">Open</button>
         <button class="btn tiny danger" data-del-saved="${esc(x.id)}"
@@ -1790,11 +1988,21 @@ async function loadSaved() {
   } catch { el.innerHTML = `<span style="color:var(--muted)">could not reach the server</span>`; }
 }
 
+/* Saving on top of the setup that was opened sends its version, so a save on
+   top of someone else's newer one is refused instead of replacing it. */
+function savedBody() {
+  const same = opened && opened.title.toLowerCase() === (S.name || "").toLowerCase()
+    && opened.department.toLowerCase() === (S.department || "").toLowerCase();
+  return {instance: S, title: S.name, ...(same ? {version: opened.version} : {})};
+}
+
 async function saveToSite() {
   if (!S.groups.length && !S.rooms.length)
     return toast("There is nothing to save yet.", true);
   try {
-    const d = await api("/api/saved", {instance: S, title: S.name});
+    const d = await api("/api/saved", savedBody());
+    opened = {title: S.name, department: S.department || "", version: d.version};
+    forgetUnsaved();
     toast(d.replaced ? `Updated “${d.name}” on this site.`
                      : `Saved “${d.name}” to this site.`);
     loadSaved();
@@ -1820,8 +2028,7 @@ async function publishResult() {
     title: "Publish this timetable?",
     text: "It becomes the department's live version: its students and teachers see their part of it at their next sign-in. The department's previous version is kept and can be put back. Other departments are not affected.",
     body: `<label class="field"><span>Department</span>
-        <input class="input" name="department" value="${esc(S.department || "")}" maxlength="60" required
-          placeholder="e.g. AMCS">
+        ${deptPicker('class="input" name="department" required')}
         <small>Publishing replaces only this department's live timetable.</small></label>
       <label class="field"><span>Title</span>
         <input class="input" name="title" value="${esc(S.name)}" maxlength="120" required>
@@ -1830,7 +2037,7 @@ async function publishResult() {
         <input class="input" name="note" maxlength="500" placeholder="e.g. Lab B moved to Thursday from week 6"></label>`,
     actions: [{label: "Cancel"}, {label: "Publish", kind: "primary", run: async (d) => {
       const f = d.querySelector("form");
-      S.department = f.department.value.trim();
+      if (!f.department.disabled) S.department = f.department.value.trim();
       return TT.api("/api/publications", {method: "POST",
         body: {result_id: result.id, title: f.title.value, note: f.note.value,
                department: S.department, setup: S}});
@@ -1838,7 +2045,10 @@ async function publishResult() {
   });
   if (!meta) return;
   // the setup now carries the timetable just published, so the next re-plan starts from it
-  try { await api("/api/saved", {instance: S, title: S.name}); } catch { /* publishing worked; saving is a bonus */ }
+  try {
+    const d = await api("/api/saved", savedBody());
+    opened = {title: S.name, department: S.department || "", version: d.version};
+  } catch { /* publishing worked; saving is a bonus */ }
   const go = await TT.dialog({title: "Published", text:
     `“${meta.publication.title}” is live for ${meta.publication.department} as version ${meta.publication.id}. Its students and teachers can sign in and see it now.`,
     actions: [{label: "Stay here"}, {label: "Add people", value: "/admin/people"},
@@ -1851,7 +2061,9 @@ document.body.addEventListener("click", (ev) => {
 });
 
 (async () => {
-  await TT.boot("build", ["admin"]);
+  ME = (await TT.boot("build", ["admin"])).user;
+  try { DEPTS = (await TT.api("/api/college/departments")).departments; } catch { DEPTS = []; }
+  if (!ME.college_admin) S.department = ME.department;
   const from = new URLSearchParams(location.search).get("from");
   if (from) {
     try {

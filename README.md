@@ -46,6 +46,7 @@ uv run tt check                        # validate the instance, look for impossi
 uv run tt workload                     # per-staff load: where infeasibility comes from
 uv run tt solve --time 120 --rooms     # generate, verify, print, export
 uv run tt user list                    # sign-in accounts (also: user add, user passwd)
+uv run tt backup                       # copy the site database safely while it runs
 ```
 
 ---
@@ -82,13 +83,12 @@ per-row what it accepted and what it refused, with the reason.
 
 The first step is a **library**, so nothing lives only in your Downloads
 folder. It lists the bundled examples from `data/*.yaml` and, below them, your
-own setups. **Save to this site** stores the current one under `data/saved/`
-and it appears in the list straight away; **Open** brings it back, **Delete**
-removes it. Saving under a name already used updates that entry rather than
-piling up copies.
+department's own setups. **Save to this site** stores the current one in the
+site database and it appears in the list straight away; **Open** brings it
+back, **Delete** removes it. Saving under a name your department already used
+updates that entry, unless someone else changed it since you opened it.
 
-`data/saved/` is gitignored — your working setups are yours, not part of the
-project. Drop any `.yaml` into `data/` itself to have it listed as a bundled
+Drop any `.yaml` into `data/` itself to have it listed as a bundled
 example instead. **Download as file** and **Open a file** still move setups on
 and off the machine, and it is all the same YAML the CLI reads.
 
@@ -313,7 +313,7 @@ and `tt check` tries to say why in words before the solver ever runs.
 | H11 | Pinned activities land where they are pinned (e.g. the common tutor-ward hour) | same |
 | H12 | Staff unavailability windows are respected — visiting faculty, other-department commitments | `model._hard_availability` |
 | H14 | No staff member exceeds `max_periods_per_day` | `model._hard_staff_clash` |
-| H15 | Every parallel lab batch gets its own staff **and its own room**, simultaneously | `model._hard_rooms` |
+| H15 | Every parallel lab batch gets its own staff **and its own room**, simultaneously (the checker confirms the batches meet at the same times) | `model._hard_rooms` |
 | H16 | College-wide blocked slots stay empty | `model._hard_availability` |
 | H17 | No staff member teaches more than `max_consecutive` periods in a row (0 = no limit; short breaks don't reset the count) | `model._hard_staff_clash` |
 | H18 | Locked periods of a baseline stay in their slot and room | `model._baseline` |
@@ -409,11 +409,14 @@ src/ttgen/model.py      the CP-SAT model — hard constraints, then soft
 src/ttgen/baseline.py   published timetable as a baseline: load, locks, diff
 src/ttgen/verify.py     independent re-check of a solution
 src/ttgen/report.py     class / staff / room views, CSV + HTML export
-src/ttgen/cli.py        tt check | workload | solve | web | serve | user
+src/ttgen/cli.py        tt check | workload | solve | web | serve | user | backup
 src/ttgen/web.py        FastAPI app: builder API, pages, request guards
 src/ttgen/accounts.py   sign-in, sessions, roles, the accounts API
 src/ttgen/publish.py    publishing versions; each person's slice of the live one
-src/ttgen/store.py      the SQLite database: users, sessions, publications
+src/ttgen/jobs.py       the background queue that generating runs in
+src/ttgen/college.py    checking a setup against the college list of teachers and rooms
+src/ttgen/store.py      the SQLite database: accounts, publications, setups, drafts,
+                        departments, college lists, activity; numbered migrations
 src/ttgen/settings.py   deployment settings from the environment
 src/ttgen/static/       login, portal, builder, people and published pages
 docs/                   deployment guide, user guide

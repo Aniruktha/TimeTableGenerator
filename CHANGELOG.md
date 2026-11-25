@@ -1,5 +1,71 @@
 # Changelog
 
+## Unreleased: ready for a whole college
+
+**Who can do what**
+- Administrators now come in two kinds. A **department administrator** (an
+  admin account with a department) builds, publishes and manages people for
+  that department only. A **college administrator** (no department) works on
+  every department and manages departments, administrators, the college lists
+  and college-wide holds. Existing administrators become college
+  administrators.
+- Departments are a list kept on the new **College** page, picked from a menu
+  in Build instead of typed.
+- Saved setups live in the database, per department. Two departments can use
+  the same title, and saving over a setup someone else changed since you
+  opened it is refused. Setups saved as files by earlier versions are imported
+  on first start.
+
+**Shared teachers and rooms**
+- The College page holds one list of every teacher and room with fixed IDs
+  (CSV import). Build adds teachers and rooms from it, and warns when a setup
+  uses one that is not on the list or looks like a listed one under another
+  ID. `TTGEN_REQUIRE_COLLEGE_LIST=1` refuses to publish until everyone is
+  listed.
+- **College-wide holds**: a day and time range no department may timetable,
+  matched by clock time.
+- A teacher or student login must point at a real teacher or class.
+
+**Generating**
+- Generate runs in the background. The page shows time elapsed, the place in
+  the queue and a **Stop** button that keeps the best timetable found so far.
+  Requests beyond `TTGEN_MAX_SOLVES` wait in a queue (`TTGEN_SOLVE_QUEUE`,
+  default 10) instead of being refused.
+- Generated timetables are kept in the database for 14 days, so a restart no
+  longer loses an unpublished one.
+- Build keeps unsaved work in the browser and offers to bring it back.
+
+**What people see**
+- Students can have a lab batch and a list of electives (People, or the
+  `batch` and `electives` columns of the student CSV) and then see only those.
+- A teacher's period in another department that fits no period of their main
+  week is listed under "Also teaching" instead of being dropped.
+- On a phone the week is shown one day at a time.
+
+**Safety**
+- The checker now verifies that parallel lab batches meet at the same time
+  (H15), and reports a timetable row that matches no subject, batch, slot or
+  teacher instead of crashing.
+- A week that makes no sense is refused on load: duplicate days or periods,
+  times that are not `HH:MM`, a period that ends before it starts, overlapping
+  periods, lab blocks that are not two adjacent periods.
+- Bookings in another department that could not be matched (different day
+  names, missing times) are pointed out instead of silently ignored.
+- Every administrator action and failed sign-in is recorded and shown on
+  College → Activity. The server logs one line per event.
+- Cross-site requests are refused by `Origin`, `Referer` or `Sec-Fetch-Site`;
+  uploads over `TTGEN_MAX_BODY_MB` are refused; a Content-Security-Policy is
+  sent.
+- `X-Forwarded-For` is believed only from `TTGEN_TRUSTED_PROXIES` (default
+  this machine). `compose.yaml` publishes the port on 127.0.0.1 only.
+- A second server on the same database refuses to start. The database itself
+  now allows only one live version per department.
+- `tt backup` copies the database safely while the site runs.
+- `tt solve --live` keeps clear of other departments' live timetables and the
+  college holds, as the site does.
+- Each search uses cores ÷ `TTGEN_MAX_SOLVES` threads
+  (`TTGEN_SOLVER_WORKERS` overrides).
+
 ## Unreleased: free-period limit
 
 - New setting `max_free_per_week` (Build → Start: "Most free periods a class

@@ -15,6 +15,7 @@ so you can read off which is which.
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
@@ -565,14 +566,33 @@ class TimetableModel:
         workers: int = 8,
         log: bool = False,
         seed: int = 0,
+        stop: threading.Event | None = None,
     ) -> Solution:
+        """Search for up to `time_limit` seconds.
+
+        Setting `stop` (from another thread) ends the search early; the best
+        timetable found by then, if any, is returned as usual.
+        """
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = time_limit
         solver.parameters.num_workers = workers
         solver.parameters.log_search_progress = log
         solver.parameters.random_seed = seed
+        finished = threading.Event()
+        if stop is not None:
+            def watch() -> None:
+                # Keep asking until the search has ended: a stop that arrives
+                # before CP-SAT has started searching would otherwise be lost.
+                while not finished.is_set():
+                    if stop.wait(0.2):
+                        solver.stop_search()
+                        finished.wait(0.2)
+            threading.Thread(target=watch, daemon=True).start()
         started = time.monotonic()
-        status = solver.Solve(self.m)
+        try:
+            status = solver.Solve(self.m)
+        finally:
+            finished.set()
         elapsed = time.monotonic() - started
 
         name = solver.StatusName(status)

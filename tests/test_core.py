@@ -316,24 +316,47 @@ def test_html_export_has_class_teacher_and_room_sheets(tmp_path):
 
 # --- the web API carries baselines both ways ------------------------------------ #
 
-def test_web_solve_with_baseline_reports_changes_and_locks():
+@pytest.fixture
+def web_solve(tmp_path, monkeypatch):
+    """Call the solve endpoint directly and wait for its background job."""
+    import json
+    import time
+
+    monkeypatch.setenv("TTGEN_STATE_DIR", str(tmp_path / "state"))
+    office = web.store.create_user("office", "Office", "admin", "a-good-passphrase")
+
+    def run(body):
+        resp = web.solve(body, user=office)
+        d = json.loads(resp.body)
+        if resp.status_code != 202:
+            return d
+        job = web.solve_queue.get(d["job"])
+        while job.state in ("queued", "running"):
+            time.sleep(0.05)
+        assert job.state == "done", job.error
+        return job.result
+
+    return run
+
+
+def test_web_solve_with_baseline_reports_changes_and_locks(web_solve):
     r = raw()
-    first = web.solve(web.SolveBody(instance=r, time=5))
+    first = web_solve(web.SolveBody(instance=r, time=5))
     assert first["ok"]
     rows = [
         {**{k: m[k] for k in ("group", "course", "batch", "day", "period", "room")},
          "locked": i == 0}
         for i, m in enumerate(first["meetings"])
     ]
-    again = web.solve(web.SolveBody(instance=r, time=5, baseline=rows))
+    again = web_solve(web.SolveBody(instance=r, time=5, baseline=rows))
     assert again["ok"] and again["violations"] == []
     assert again["changes"]["removed"] == []
     assert sum(m["locked"] for m in again["meetings"]) >= 1
     assert not any(m["changed"] for m in again["meetings"])
 
 
-def test_web_reports_the_conflict_when_no_timetable_exists():
+def test_web_reports_the_conflict_when_no_timetable_exists(web_solve):
     r = _clash_raw()
-    d = web.solve(web.SolveBody(instance=r, time=5))
+    d = web_solve(web.SolveBody(instance=r, time=5))
     assert not d["ok"] and d["status"] == "INFEASIBLE"
     assert d["conflict"] and any("Alpha" in w for w in d["conflict"])

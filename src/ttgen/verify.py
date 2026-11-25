@@ -21,9 +21,42 @@ def verify(inst: Instance, sol: Solution, baseline=None) -> list[str]:
     """
     v: list[str] = []
     grid = inst.grid
+
+    # Meetings that do not match the instance are reported, then left out of
+    # every other check (they would otherwise crash the lookups below).
+    sections_of = {c.uid: len(c.sections) for c in inst.courses}
+    known_slots = set(grid.slots())
+    meetings: list[Meeting] = []
+    for mt in sol.meetings:
+        uid = f"{mt.group}:{mt.course}"
+        if uid not in sections_of:
+            v.append(f"H1 unknown subject {mt.course!r} for class {mt.group!r} at "
+                     f"{mt.day} P{mt.period}")
+        elif not 0 <= mt.section < sections_of[uid]:
+            v.append(f"H1 {uid}: batch {mt.section + 1} does not exist")
+        elif (mt.day, mt.period) not in known_slots:
+            v.append(f"H1 {uid}: {mt.day} P{mt.period} is not a slot of the week")
+        elif unknown := [s for s in mt.staff if s not in inst.staff]:
+            v.append(f"H4 {uid}: unknown staff {unknown} at {mt.day} P{mt.period}")
+        else:
+            meetings.append(mt)
+    sol = Solution(status=sol.status, meetings=meetings)
+
     by_course: dict[tuple[str, int], list[Meeting]] = defaultdict(list)
     for mt in sol.meetings:
         by_course[f"{mt.group}:{mt.course}", mt.section].append(mt)
+
+    # H15 parallel batches of one subject meet at the same time (each with its
+    # own staff and room -- those are H4 and H5 below)
+    for c in inst.courses:
+        if len(c.sections) < 2:
+            continue
+        slot_sets = {
+            s.index: frozenset((mt.day, mt.period) for mt in by_course.get((c.uid, s.index), []))
+            for s in c.sections
+        }
+        if len(set(slot_sets.values())) > 1:
+            v.append(f"H15 {c.uid}: its {len(c.sections)} batches do not meet at the same times")
 
     # H1 weekly hours, H7-H9 lab shape, H10 per-day cap, H11 pins
     for c in inst.courses:

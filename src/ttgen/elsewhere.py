@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .config import Grid
@@ -104,6 +104,10 @@ class Bookings:
     staff: dict[str, dict[Slot, Taken]]
     rooms: dict[str, dict[Slot, Taken]]
     departments: list[str]
+    # Things that may have stopped a booking from being matched, in words.
+    warnings: list[str] = field(default_factory=list)
+    # Slots closed by college-wide holds (on top of the setup's own blocks).
+    held: list[Slot] = field(default_factory=list)
 
     def summary(self, staff_names: dict[str, str] | None = None) -> dict[str, Any]:
         names = staff_names or {}
@@ -119,6 +123,8 @@ class Bookings:
                  "departments": sorted({t.department for t in slots.values()})}
                 for rid, slots in sorted(self.rooms.items())
             ],
+            "warnings": list(self.warnings),
+            "held": [f"{d} P{p}" for d, p in self.held],
         }
 
 
@@ -141,15 +147,25 @@ def bookings(grid: dict[str, Any], others: Iterable[dict[str, Any]],
     want_r = set(room_ids) if room_ids is not None else None
     staff: dict[str, dict[Slot, Taken]] = defaultdict(dict)
     rooms: dict[str, dict[Slot, Taken]] = defaultdict(dict)
-    depts = []
+    depts: list[str] = []
+    warnings: list[str] = []
+    our_days = {str(d).upper() for d in grid.get("days", [])}
+    untimed_here = any(None in span for span in _spans(grid).values())
     for pub in others:
         payload, dept = pub["payload"], pub["department"] or "another timetable"
         inst = payload["instance"]
         groups = {g["id"]: g["name"] for g in inst.get("groups", [])}
         to_ours = slot_map(inst["grid"], grid)
+        untimed = untimed_here or any(None in span for span in _spans(inst["grid"]).values())
+        odd_days: set[str] = set()
         used = False
         for m in payload.get("meetings", []):
-            ours = to_ours.get((m["day"].upper(), int(m["period"])), [])
+            shared = (any(want_s is None or sid in want_s for sid in m.get("staff_ids", []))
+                      or (want_r is None or m.get("room") in want_r))
+            day = str(m["day"]).upper()
+            if shared and day not in our_days and day[:3] in {d[:3] for d in our_days}:
+                odd_days.add(day)
+            ours = to_ours.get((day, int(m["period"])), [])
             if not ours:
                 continue
             taken = Taken(dept, _what(m, groups))
@@ -165,13 +181,37 @@ def bookings(grid: dict[str, Any], others: Iterable[dict[str, Any]],
                     used = True
         if used:
             depts.append(dept)
-    return Bookings(dict(staff), dict(rooms), depts)
+            if untimed:
+                warnings.append(f"{dept}: some periods have no clock times, so they were "
+                                f"matched by period number -- give every period a start "
+                                f"and end time")
+        if odd_days:
+            warnings.append(f"{dept} names its days {sorted(odd_days)}, which do not match "
+                            f"this week's {sorted(our_days)} -- bookings on those days "
+                            f"were not seen; use the same day names everywhere")
+    return Bookings(dict(staff), dict(rooms), depts, warnings)
 
 
-def apply(inst: Instance, others: list[dict[str, Any]]) -> tuple[Instance, Bookings]:
-    """`inst` with every period its shared teachers and rooms are busy elsewhere closed."""
+def hold_slots(grid: dict[str, Any], holds: Iterable[dict[str, Any]]) -> set[Slot]:
+    """Slots of `grid` that overlap a college-wide hold (``day``, ``start``, ``end``)."""
+    out: set[Slot] = set()
+    for i, h in enumerate(holds):
+        src = {"days": [str(h["day"]).upper()],
+               "periods": [{"id": -1 - i, "start": h["start"], "end": h["end"]}]}
+        for hits in slot_map(src, grid).values():
+            out.update(hits)
+    return out
+
+
+def apply(inst: Instance, others: list[dict[str, Any]],
+          holds: Iterable[dict[str, Any]] = ()) -> tuple[Instance, Bookings]:
+    """`inst` with every period its shared teachers and rooms are busy elsewhere
+    closed, and every period overlapping a college-wide hold left empty."""
     found = bookings(grid_dict(inst.grid), others, inst.staff.keys(), inst.rooms.keys())
-    return replace(inst, taken_staff=found.staff, taken_rooms=found.rooms), found
+    blocked = inst.blocked_slots | frozenset(hold_slots(grid_dict(inst.grid), holds))
+    found.held = sorted(blocked - inst.blocked_slots)
+    return replace(inst, taken_staff=found.staff, taken_rooms=found.rooms,
+                   blocked_slots=blocked), found
 
 
 # --------------------------------------------------------------------------- #

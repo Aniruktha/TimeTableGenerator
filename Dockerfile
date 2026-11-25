@@ -19,7 +19,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src ./src
-COPY data/amcs_sem2.yaml data/tiny_demo.yaml ./data/
+COPY data/*.yaml ./data/
 RUN uv sync --locked --no-dev
 
 RUN useradd --system --uid 10001 --home /var/lib/timetable timetable \

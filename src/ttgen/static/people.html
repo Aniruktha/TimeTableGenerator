@@ -36,6 +36,7 @@
     <div class="bar">
       <div class="seg" id="tabs"></div>
       <div class="tb-sp"></div>
+      <select class="input" id="deptfilter" hidden style="max-width:200px;padding:8px 12px"></select>
       <input class="input" id="q" type="search" placeholder="Search name, login or class…">
     </div>
     <div class="scroll-x" id="list"><div class="loading"><span class="spinner"></span></div></div>
@@ -48,6 +49,7 @@
 "use strict";
 const {$, esc, api} = TT;
 let me, users = [], links = {staff: [], groups: [], live: false}, tab = "all";
+let depts = [], deptFilter = "";
 
 const staffName = (id) => links.staff.find(s => s.id === id)?.name;
 const groupName = (id) => links.groups.find(g => g.id === id)?.name;
@@ -79,15 +81,17 @@ function draw() {
   $("tabs").innerHTML = [["all", "Everyone"], ["teacher", "Teachers"], ["student", "Students"], ["admin", "Admins"]]
     .map(([k, l]) => `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l} <span class="n">${count(k)}</span></button>`).join("");
   const q = $("q").value.trim().toLowerCase();
-  const rows = users.filter(u => (tab === "all" || u.role === tab) && (!q ||
+  const rows = users.filter(u => (tab === "all" || u.role === tab) &&
+    (!deptFilter || (deptFilter === "-" ? !u.department : u.department === deptFilter)) && (!q ||
     [u.name, u.username, staffName(u.staff_id), groupName(u.group_id), u.group_id, u.staff_id]
       .some(x => String(x || "").toLowerCase().includes(q))));
   $("list").innerHTML = rows.length ? `<table class="t">
-    <tr><th>Person</th><th>Role</th><th>Timetable shown</th><th>Status</th><th>Last sign-in</th><th></th></tr>
+    <tr><th>Person</th><th>Role</th>${me.college_admin ? "<th>Department</th>" : ""}<th>Timetable shown</th><th>Status</th><th>Last sign-in</th><th></th></tr>
     ${rows.map(u => `<tr>
       <td><div class="who"><span class="avatar">${esc(TT.initials(u.name))}</span>
         <div><b>${esc(u.name)}</b><small>${esc(u.username)}</small></div></div></td>
-      <td><span class="tag ${u.role}">${TT.ROLE[u.role]}</span></td>
+      <td><span class="tag ${u.role}">${u.college_admin ? "College admin" : TT.ROLE[u.role]}</span></td>
+      ${me.college_admin ? `<td>${esc(u.department || "—")}</td>` : ""}
       <td>${linkCell(u)}</td>
       <td>${statusCell(u)}</td>
       <td style="color:var(--muted);font-size:13px">${TT.dateTime(u.last_login)}</td>
@@ -105,8 +109,14 @@ function draw() {
 }
 
 async function load() {
-  const [u, l] = await Promise.all([api("/api/users"), api("/api/publications/linkables")]);
-  users = u.users; links = l;
+  const [u, l, d] = await Promise.all([api("/api/users"), api("/api/publications/linkables"),
+                                       api("/api/college/departments")]);
+  users = u.users; links = l; depts = d.departments;
+  const sel = $("deptfilter");
+  sel.hidden = !me.college_admin;
+  if (me.college_admin) sel.innerHTML = `<option value="">All departments</option>` +
+    depts.map(x => `<option value="${esc(x.code)}" ${x.code === deptFilter ? "selected" : ""}>${esc(x.code)}</option>`).join("") +
+    `<option value="-" ${deptFilter === "-" ? "selected" : ""}>No department</option>`;
   $("nolive").hidden = links.live;
   draw();
 }
@@ -145,14 +155,31 @@ function personForm(u = {}) {
   const role = u.role || (tab === "admin" ? "admin" : tab === "student" ? "student" : "teacher");
   const opts = (list, sel) => `<option value="">— choose —</option>` + list.map(x =>
     `<option value="${esc(x.id)}" ${x.id === sel ? "selected" : ""}>${esc(x.name)}${where(x)}</option>`).join("");
+  // Only a college administrator makes administrators or moves people between departments.
+  const roles = me.college_admin ? ["teacher", "student", "admin"] : ["teacher", "student"];
+  const deptField = me.college_admin ? `<label class="field"><span>Department</span>
+      <select class="input" name="department"><option value="">${role === "admin"
+        ? "— none: a college administrator —" : "— none —"}</option>${depts.filter(x => x.active).map(x =>
+        `<option value="${esc(x.code)}" ${x.code === u.department ? "selected" : ""}>${esc(x.code)}</option>`).join("")}</select>
+      <small>An administrator with a department works on that department only. A student's
+        department comes from their class when left blank.</small></label>` : "";
   return `<label class="field"><span>Role</span><select class="input" name="role">
-      ${["teacher", "student", "admin"].map(r => `<option value="${r}" ${r === role ? "selected" : ""}>${TT.ROLE[r]}</option>`).join("")}</select></label>
+      ${roles.map(r => `<option value="${r}" ${r === role ? "selected" : ""}>${TT.ROLE[r]}</option>`).join("")}</select></label>
+    ${deptField}
     <label class="field" data-for="teacher"><span>Teacher in the timetable</span>
       <select class="input" name="staff_id">${opts(links.staff, u.staff_id)}</select>
       <small>Their login shows this teacher's week.</small></label>
     <label class="field" data-for="student"><span>Class</span>
       <select class="input" name="group_id">${opts(links.groups, u.group_id)}</select>
       <small>Their login shows this class's week.</small></label>
+    <div data-for="student" style="display:grid;grid-template-columns:120px 1fr;gap:12px">
+      <label class="field"><span>Lab batch</span>
+        <input class="input" name="batch" type="number" min="0" value="${u.batch || ""}" placeholder="all">
+        <small>Blank: every batch.</small></label>
+      <label class="field"><span>Electives</span>
+        <input class="input" name="electives" value="${esc((u.electives || []).join("; "))}" placeholder="e.g. 23XC41; 23XC45">
+        <small>Subject codes, separated by <b>;</b>. Blank: every elective.</small></label>
+    </div>
     <label class="field"><span>Name</span><input class="input" name="name" value="${esc(u.name || "")}" required></label>
     ${u.id ? "" : `<label class="field"><span id="ulbl">Login</span><input class="input" name="username" autocapitalize="none" spellcheck="false" required>
       <small>Students: their roll number. Teachers: something like <b>janani.k</b>.</small></label>`}`;
@@ -173,6 +200,14 @@ function wireForm(d, isNew) {
   }
 }
 
+const codes = (text) => String(text || "").split(/[;,]/).map(x => x.trim()).filter(Boolean);
+function choices(f) {
+  const out = {};
+  if (+f.batch.value) out.batch = +f.batch.value;
+  if (codes(f.electives.value).length) out.electives = codes(f.electives.value);
+  return out;
+}
+
 async function addPerson() {
   const created = await TT.dialog({
     title: "Add a person", text: "They get a temporary password to change on first sign-in.",
@@ -180,7 +215,9 @@ async function addPerson() {
     actions: [{label: "Cancel"}, {label: "Create login", kind: "primary", run: async (d) => {
       const f = d.querySelector("form");
       const body = {role: f.role.value, name: f.name.value, username: f.username.value,
-        staff_id: f.staff_id.value || null, group_id: f.group_id.value || null};
+        staff_id: f.staff_id.value || null, group_id: f.group_id.value || null,
+        department: f.department ? f.department.value || null : null,
+        ...(f.role.value === "student" ? choices(f) : {})};
       return api("/api/users", {method: "POST", body});
     }}],
   });
@@ -193,7 +230,9 @@ async function editPerson(u) {
     actions: [{label: "Cancel"}, {label: "Save", kind: "primary", run: async (d) => {
       const f = d.querySelector("form");
       return api(`/api/users/${u.id}`, {method: "PATCH", body: {role: f.role.value, name: f.name.value,
-        staff_id: f.staff_id.value || null, group_id: f.group_id.value || null}});
+        staff_id: f.staff_id.value || null, group_id: f.group_id.value || null,
+        ...(f.department && u.id !== me.id ? {department: f.department.value} : {}),
+        ...(f.role.value === "student" ? {batch: +f.batch.value || 0, electives: codes(f.electives.value)} : {})}});
     }}],
   });
   if (saved) { TT.toast("Saved."); load(); }
@@ -245,15 +284,27 @@ async function importStudents(text) {
   const rows = TT.parseCSV(text);
   if (!rows.length) return TT.toast("That file has no rows.", true);
   const pick = (r, ...keys) => keys.map(k => r[k]).find(v => v) || "";
-  const byName = new Map(links.groups.flatMap(g => [[g.id.toLowerCase(), g.id], [g.name.toLowerCase(), g.id]]));
+  // A class name may exist in two departments; then the row must say which.
+  const byName = new Map();
+  for (const g of links.groups)
+    for (const key of new Set([g.id.toLowerCase(), g.name.toLowerCase()]))
+      byName.set(key, [...(byName.get(key) || []), g]);
   const out = [], bad = [];
   rows.forEach((r, i) => {
     const username = pick(r, "roll_no", "roll_number", "rollno", "roll", "username", "login");
     const cls = pick(r, "class", "class_id", "group", "group_id", "section");
-    const gid = byName.get(cls.toLowerCase());
+    const dept = pick(r, "department", "dept").toLowerCase();
+    const hits = (byName.get(cls.toLowerCase()) || [])
+      .filter(g => !dept || (g.department || "").toLowerCase() === dept);
     if (!username) return bad.push({row: i + 2, error: "no roll number"});
-    if (!gid) return bad.push({row: i + 2, username, error: `no class called “${cls}” in the live timetable`});
-    out.push({role: "student", username, name: pick(r, "name", "student_name", "full_name") || username, group_id: gid});
+    if (!hits.length) return bad.push({row: i + 2, username, error: `no class called “${cls}” in the live timetable`});
+    if (hits.length > 1) return bad.push({row: i + 2, username, error:
+      `“${cls}” is a class in ${hits.map(g => g.department).join(" and ")} — add a department column`});
+    const gid = hits[0].id;
+    const batch = +pick(r, "batch", "lab_batch") || null;
+    const electives = codes(pick(r, "electives", "elective"));
+    out.push({role: "student", username, name: pick(r, "name", "student_name", "full_name") || username,
+              group_id: gid, ...(batch ? {batch} : {}), ...(electives.length ? {electives} : {})});
   });
   if (!out.length) return showCredentials([], bad);
   const res = await bulk(out);
@@ -265,13 +316,17 @@ function importHelp() {
   if (!links.live) return TT.toast("Publish a timetable first — student logins link to its classes.", true);
   TT.dialog({title: "Import students",
     text: "A CSV with one row per student. The first row names the columns.",
-    body: `<table class="t" style="font-size:13px"><tr><th>roll_no</th><th>name</th><th>class</th></tr>
-      <tr><td>23pw01</td><td>Aarav S</td><td>${esc(links.groups[0]?.name || "")}</td></tr>
-      <tr><td>23pw02</td><td>Bhavya R</td><td>${esc(links.groups[0]?.id || "")}</td></tr></table>
+    body: `<table class="t" style="font-size:13px"><tr><th>roll_no</th><th>name</th><th>class</th><th>batch</th><th>electives</th></tr>
+      <tr><td>23pw01</td><td>Aarav S</td><td>${esc(links.groups[0]?.name || "")}</td><td>1</td><td>23XC41</td></tr>
+      <tr><td>23pw02</td><td>Bhavya R</td><td>${esc(links.groups[0]?.id || "")}</td><td>2</td><td></td></tr></table>
       <p style="color:var(--muted);font-size:13px;margin-top:12px"><b>class</b> may be the class name or its id. Classes in the live timetable:
-      ${links.groups.map(g => `<b>${esc(g.id)}</b>`).join(", ")}.</p>`,
+      ${links.groups.map(g => `<b>${esc(g.id)}</b>`).join(", ")}.</p>
+      <p style="color:var(--muted);font-size:13px;margin-top:8px"><b>batch</b> (their lab batch) and <b>electives</b>
+      (subject codes separated by <b>;</b>) are optional: left blank, the student sees every batch and elective of
+      their class. Add <b>department</b> if two departments have a class with the same name.</p>`,
     actions: [{label: "Download template", run: () => {
-        TT.download("students-template.csv", TT.csvText([{roll_no: "23pw01", name: "Student Name", class: links.groups[0]?.id || ""}], ["roll_no", "name", "class"]));
+        TT.download("students-template.csv", TT.csvText([{roll_no: "23pw01", name: "Student Name",
+          class: links.groups[0]?.id || "", batch: "", electives: ""}], ["roll_no", "name", "class", "batch", "electives"]));
         return TT.KEEP; }},
       {label: "Choose CSV…", kind: "primary", run: () => { $("file").click(); return true; }}]});
 }
@@ -319,6 +374,7 @@ document.addEventListener("click", async (ev) => {
   } catch (e) { TT.toast(e.message, true); }
 });
 $("q").oninput = draw;
+$("deptfilter").onchange = (ev) => { deptFilter = ev.target.value; draw(); };
 
 TT.boot("people", ["admin"]).then(st => { me = st.user; return load(); }).catch(() => {});
 </script>

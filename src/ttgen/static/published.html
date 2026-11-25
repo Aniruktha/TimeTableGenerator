@@ -26,6 +26,8 @@
   <div class="phead">
     <div><h1>Published timetables</h1>
       <p>What students and teachers see. Each department has one live version; older versions are kept so you can roll back.</p></div>
+    <label id="filterbox" hidden style="display:flex;gap:8px;align-items:center;font-size:14px">
+      Department <select id="deptfilter"><option value="">All departments</option></select></label>
   </div>
   <div id="live"><div class="loading"><span class="spinner"></span></div></div>
   <h2 style="font-size:16px;margin:30px 0 12px">All versions</h2>
@@ -67,8 +69,20 @@ function liveCard(live) {
       </div></div>`;
 }
 
+let filter = "";
+try { filter = localStorage.getItem("tt.published.dept") || ""; } catch (_) {}
+
 async function load() {
-  const {publications: all} = await api("/api/publications");
+  let {publications: all} = await api("/api/publications");
+  const box = $("filterbox"), sel = $("deptfilter");
+  const known = [...new Set(all.map(p => p.department))].sort();
+  if (known.length > 1) {
+    box.hidden = false;
+    if (!known.includes(filter)) filter = "";
+    sel.innerHTML = `<option value="">All departments</option>` + known.map(d =>
+      `<option value="${esc(d)}" ${d === filter ? "selected" : ""}>${esc(d || "No department")}</option>`).join("");
+  }
+  if (filter) all = all.filter(p => p.department === filter);
   const live = all.filter(p => p.current);
   const depts = new Set(all.map(p => p.department));
   const idle = [...depts].filter(d => !live.some(p => p.department === d));
@@ -130,6 +144,12 @@ document.addEventListener("click", async (ev) => {
     }
     await load();
   } catch (e) { TT.toast(e.message, true); }
+});
+
+$("deptfilter").addEventListener("change", (ev) => {
+  filter = ev.target.value;
+  try { localStorage.setItem("tt.published.dept", filter); } catch (_) {}
+  load().catch(e => TT.toast(e.message, true));
 });
 
 TT.boot("published", ["admin"]).then(load).catch(() => {});

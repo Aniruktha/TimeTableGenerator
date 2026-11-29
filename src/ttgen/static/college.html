@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>College · Timetable</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--line)}
+.bar .input{max-width:260px;padding:8px 12px}
+.pane{padding:0}
+.pane .intro{padding:16px 18px;color:var(--muted);font-size:14px;border-bottom:1px solid var(--line)}
+.mono{font-family:var(--mono);font-size:13px}
+.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:end;padding:16px 18px;border-top:1px solid var(--line)}
+.inline label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+.inline .input{padding:8px 10px;min-width:0}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="phead">
+    <div><h1>College</h1><p>What every department shares: the departments, the teachers and
+      rooms they share, the times nobody may timetable anything, and who changed what.</p></div>
+  </div>
+  <div class="card">
+    <div class="bar"><div class="seg" id="tabs"></div></div>
+    <div id="pane" class="pane"><div class="loading"><span class="spinner"></span></div></div>
+  </div>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+"use strict";
+const {$, esc, api} = TT;
+let me = null, TABS = [], tab = "";
+// A department administrator reads the college's lists and holds, and sees
+// their own department's activity; only a college administrator changes them.
+const canEdit = () => me && me.college_admin;
+function setTabs() {
+  TABS = [...(canEdit() ? [["departments", "Departments"]] : []), ["staff", "Teachers"],
+          ["rooms", "Rooms"], ["holds", "College-wide holds"], ["activity", "Activity"]];
+  try { tab = localStorage.getItem("tt.college.tab") || ""; } catch (_) {}
+  if (!TABS.some(([k]) => k === tab)) tab = TABS[0][0];
+}
+
+function drawTabs() {
+  $("tabs").innerHTML = TABS.map(([k, l]) =>
+    `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l}</button>`).join("");
+}
+
+/* ------------------------------------------------------- departments */
+async function departments() {
+  const {departments: list} = await api("/api/college/departments");
+  return `<p class="intro">Each department builds and publishes its own timetable. Give each
+      department's office an administrator account with that department (on <a href="/admin/people">People</a>)
+      and they can work only on it. The short name is how timetables, setups and accounts refer to the department.</p>
+    ${list.length ? `<div class="scroll-x"><table class="t">
+      <tr><th>Short name</th><th>Full name</th><th>Live timetable</th><th>Status</th><th></th></tr>
+      ${list.map(d => `<tr>
+        <td><b>${esc(d.code)}</b></td><td>${esc(d.name)}</td>
+        <td>${d.live ? `<span class="tag ok">live</span>` : `<span style="color:var(--faint)">nothing live</span>`}</td>
+        <td>${d.active ? `<span class="tag ok">in use</span>` : `<span class="tag">retired</span>`}</td>
+        <td class="act"><div class="btns" style="justify-content:flex-end">
+          <button class="btn sm ghost" data-rename="${esc(d.code)}">Rename</button>
+          <button class="btn sm ghost" data-retire="${esc(d.code)}" data-active="${d.active ? 1 : 0}">${d.active ? "Retire" : "Bring back"}</button>
+        </div></td></tr>`).join("")}</table></div>`
+      : `<div class="empty"><b>No departments yet</b><p>Add the first one below.</p></div>`}
+    <form class="inline" id="adddept">
+      <label>Short name<input class="input" name="code" maxlength="60" placeholder="e.g. AMCS" required></label>
+      <label style="flex:1;min-width:200px">Full name<input class="input" name="name" maxlength="120"
+        placeholder="e.g. Applied Mathematics and Computational Sciences"></label>
+      <button class="btn primary">Add department</button>
+    </form>`;
+}
+
+/* ------------------------------------------------ teachers and rooms */
+const LISTS = {
+  staff: {
+    url: "/api/college/staff", key: "staff", noun: "teacher",
+    intro: `Every teacher in the college, each with one id. Departments add teachers to their
+      timetables from this list, so a teacher who works in two departments is the same person in
+      both — and is never timetabled in both at once. Build warns when a setup uses a teacher who
+      is not here, or one who looks like someone here under another id.`,
+    cols: ["id", "name", "type", "department"],
+    example: [["JANANI_K", "Janani K", "regular", "AMCS"], ["SURESH_V", "Suresh V", "visiting", ""]],
+    head: "<th>Id</th><th>Name</th><th>Type</th><th>Home department</th><th>Status</th>",
+    row: (x) => `<td class="mono"><b>${esc(x.id)}</b></td><td>${esc(x.name)}</td>
+      <td>${({internal: "Regular", visiting: "Visiting", other_dept: "Other dept"})[x.kind] || esc(x.kind)}</td>
+      <td>${esc(x.department || "—")}</td>`,
+    text: (x) => [x.id, x.name, x.department].join(" "),
+    fromCSV: (r) => ({id: r.id || "", name: r.name || "", kind: r.type || "regular",
+      department: r.department || r.dept || ""}),
+    form: `<label>Id<input class="input" name="id" required placeholder="JANANI_K"></label>
+      <label style="flex:1;min-width:160px">Name<input class="input" name="name" required></label>
+      <label>Type<select class="input" name="kind"><option value="internal">Regular</option>
+        <option value="visiting">Visiting</option><option value="other_dept">Other dept</option></select></label>
+      <label>Department<input class="input" name="department" placeholder="AMCS"></label>`,
+    fromForm: (f) => ({id: f.id.value, name: f.name.value, kind: f.kind.value, department: f.department.value}),
+  },
+  rooms: {
+    url: "/api/college/rooms", key: "rooms", noun: "room",
+    intro: `Every room and lab in the college. A room two departments both use must have the same
+      id in both, or neither will see the other's bookings of it.`,
+    cols: ["id", "type", "seats", "building", "facilities"],
+    example: [["M201", "classroom", "70", "M", ""], ["J510", "lab", "36", "J", "python;java"]],
+    head: "<th>Id</th><th>Type</th><th class=\"num\">Seats</th><th>Building</th><th>Facilities</th><th>Status</th>",
+    row: (x) => `<td class="mono"><b>${esc(x.id)}</b></td><td>${x.kind === "lab" ? "Lab" : "Classroom"}</td>
+      <td class="num">${x.capacity}</td><td>${esc(x.building || "—")}</td>
+      <td>${(x.facilities || []).map(esc).join(", ") || "—"}</td>`,
+    text: (x) => [x.id, x.building].join(" "),
+    fromCSV: (r) => ({id: r.id || r.name || "", kind: (r.type || "classroom").toLowerCase(),
+      capacity: +r.seats || 40, building: r.building || "",
+      facilities: (r.facilities || "").split(";").map(x => x.trim()).filter(Boolean)}),
+    form: `<label>Id<input class="input" name="id" required placeholder="M201"></label>
+      <label>Type<select class="input" name="kind"><option value="classroom">Classroom</option>
+        <option value="lab">Lab</option></select></label>
+      <label>Seats<input class="input" name="capacity" type="number" min="1" value="60"></label>
+      <label>Building<input class="input" name="building" placeholder="M"></label>`,
+    fromForm: (f) => ({id: f.id.value, kind: f.kind.value, capacity: +f.capacity.value || 40,
+      building: f.building.value}),
+  },
+};
+let cache = {}, search = "";
+
+async function listView(kind) {
+  const L = LISTS[kind];
+  cache[kind] = (await api(L.url))[L.key];
+  const q = search.toLowerCase();
+  const rows = cache[kind].filter(x => !q || L.text(x).toLowerCase().includes(q));
+  return `<p class="intro">${L.intro}</p>
+    <div class="bar">
+      <input class="input" id="listq" type="search" placeholder="Search…" value="${esc(search)}">
+      <div class="tb-sp"></div>
+      ${canEdit() ? `<button class="btn sm" data-template="${kind}">Blank CSV template</button>
+      <button class="btn sm" data-importlist="${kind}">Import CSV…</button>` : ""}
+    </div>
+    ${rows.length ? `<div class="scroll-x" style="max-height:520px"><table class="t">
+      <tr>${L.head}<th></th></tr>
+      ${rows.map(x => `<tr>${L.row(x)}
+        <td>${x.active ? `<span class="tag ok">current</span>` : `<span class="tag">left</span>`}</td>
+        <td class="act">${canEdit() ? `<button class="btn sm ghost" data-toggle="${kind}" data-id="${esc(x.id)}">${
+          x.active ? "Mark as left" : "Bring back"}</button>` : ""}</td></tr>`).join("")}</table></div>`
+      : `<div class="empty"><b>${cache[kind].length ? "No one matches" : `No ${L.noun}s on the list yet`}</b>
+          <p>${cache[kind].length ? "Try another search." : "Import a spreadsheet, or add them one at a time below."}</p></div>`}
+    ${canEdit() ? `<form class="inline" data-addlist="${kind}">${L.form}<button class="btn primary">Add ${L.noun}</button></form>`
+      : `<p class="intro" style="border:0">Something missing or wrong? Ask a college administrator to change the list.</p>`}`;
+}
+
+async function saveRows(kind, rows) {
+  const res = await api(LISTS[kind].url, {method: "POST", body: {rows}});
+  if (res.failed.length) {
+    await TT.dialog({title: `${res.saved} saved, ${res.failed.length} skipped`,
+      body: `<ul>${res.failed.slice(0, 20).map(f => `<li>Row ${f.row} (${esc(f.id)}): ${esc(f.error)}</li>`).join("")}</ul>`,
+      actions: [{label: "OK", kind: "primary", value: true}]});
+  } else TT.toast(`${res.saved} saved.`);
+}
+
+/* ------------------------------------------------------------- holds */
+async function holds() {
+  const {holds: list} = await api("/api/college/holds");
+  return `<p class="intro">Times when no department may put anything in its timetable, such as a
+      college assembly or a common elective hour. They are matched by clock time, so they close the right
+      periods in every department whatever its period timings. They apply to the next timetable each
+      department generates; live timetables are not changed.</p>
+    ${list.length ? `<div class="scroll-x"><table class="t">
+      <tr><th>Day</th><th>From</th><th>To</th><th>What</th><th></th></tr>
+      ${list.map(h => `<tr><td><b>${esc(h.day)}</b></td><td class="mono">${esc(h.start)}</td>
+        <td class="mono">${esc(h.end)}</td><td>${esc(h.label || "—")}</td>
+        <td class="act">${canEdit() ? `<button class="btn sm ghost danger" data-unhold="${h.id}">Remove</button>` : ""}</td></tr>`).join("")}
+      </table></div>` : `<div class="empty"><b>No college-wide holds</b><p>Every period is open to every department.</p></div>`}
+    ${!canEdit() ? "" : `<form class="inline" id="addhold">
+      <label>Day<select class="input" name="day">${["MON","TUE","WED","THU","FRI","SAT"].map(d =>
+        `<option>${d}</option>`).join("")}</select></label>
+      <label>From<input class="input" name="start" type="time" required value="14:30"></label>
+      <label>To<input class="input" name="end" type="time" required value="15:20"></label>
+      <label style="flex:1;min-width:180px">What<input class="input" name="label" maxlength="80" placeholder="e.g. Open elective hour"></label>
+      <button class="btn primary">Add hold</button>
+    </form>`}`;
+}
+
+/* ---------------------------------------------------------- activity */
+let older = null;
+async function activity(more) {
+  const {activity: rows} = await api(`/api/college/activity?limit=100${more && older ? `&before=${older}` : ""}`);
+  if (rows.length) older = rows[rows.length - 1].id;
+  const body = rows.map(a => `<tr>
+      <td style="white-space:nowrap">${TT.dateTime(a.at)}</td>
+      <td>${esc(a.username || "—")}</td>
+      ${canEdit() ? `<td>${esc(a.department || "—")}</td>` : ""}
+      <td><b>${esc(a.action)}</b></td>
+      <td>${esc(a.target)}${a.detail && a.detail.title ? ` — ${esc(a.detail.title)}` : ""}${
+        a.detail && a.detail.address ? ` <span style="color:var(--muted)">from ${esc(a.detail.address)}</span>` : ""}</td></tr>`).join("");
+  if (more) return {body, n: rows.length};
+  return `<p class="intro">Every change made by an administrator${canEdit() ? "" : ` in ${esc(me.department)}`},
+      newest first: publishing, taking down, setups, accounts and the college lists — and failed sign-ins.</p>
+    ${rows.length ? `<div class="scroll-x"><table class="t" id="acttable">
+      <tr><th>When</th><th>Who</th>${canEdit() ? "<th>Department</th>" : ""}<th>What</th><th></th></tr>${body}</table></div>
+      ${rows.length === 100 ? `<div style="padding:14px 18px"><button class="btn sm" id="moreact">Show older</button></div>` : ""}`
+      : `<div class="empty"><b>Nothing recorded yet</b></div>`}`;
+}
+
+async function draw() {
+  drawTabs();
+  try { localStorage.setItem("tt.college.tab", tab); } catch (_) {}
+  const view = {departments, holds, activity: () => activity(false),
+                staff: () => listView("staff"), rooms: () => listView("rooms")}[tab];
+  $("pane").innerHTML = await view();
+}
+
+const filePick = Object.assign(document.createElement("input"), {type: "file", accept: ".csv,text/csv", hidden: true});
+document.body.append(filePick);
+filePick.onchange = async () => {
+  const f = filePick.files[0]; filePick.value = "";
+  if (!f) return;
+  try {
+    const kind = filePick.dataset.kind, rows = TT.parseCSV(await f.text()).map(LISTS[kind].fromCSV);
+    if (!rows.length) return TT.toast("That file has no rows.", true);
+    await saveRows(kind, rows);
+    await draw();
+  } catch (e) { TT.toast(e.message, true); }
+};
+
+document.addEventListener("input", (ev) => {
+  if (ev.target.id !== "listq") return;
+  search = ev.target.value;
+  const pos = ev.target.selectionStart;
+  draw().then(() => { const q = $("listq"); if (q) { q.focus(); q.setSelectionRange(pos, pos); } });
+});
+
+document.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    if (f.id === "adddept") {
+      await api("/api/college/departments", {method: "POST",
+        body: {code: f.code.value, name: f.name.value, active: true}});
+      TT.toast(`${f.code.value.trim()} added.`);
+    }
+    if (f.dataset.addlist) {
+      await saveRows(f.dataset.addlist, [LISTS[f.dataset.addlist].fromForm(f)]);
+    }
+    if (f.id === "addhold") {
+      await api("/api/college/holds", {method: "POST",
+        body: {day: f.day.value, start: f.start.value, end: f.end.value, label: f.label.value}});
+      TT.toast("Hold added. Departments generating from now on keep it empty.");
+    }
+    await draw();
+  } catch (e) { TT.toast(e.message, true); }
+});
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  try {
+    if (b.dataset.tab) { tab = b.dataset.tab; search = ""; return draw(); }
+    if (b.id === "moreact") {
+      const {body, n} = await activity(true);
+      $("acttable").insertAdjacentHTML("beforeend", body);
+      if (n < 100) b.remove();
+      return;
+    }
+    if (b.dataset.template) {
+      const L = LISTS[b.dataset.template];
+      TT.download(`college-${b.dataset.template}.csv`,
+        [L.cols, ...L.example].map(r => r.join(",")).join("\n") + "\n");
+      return;
+    }
+    if (b.dataset.importlist) { filePick.dataset.kind = b.dataset.importlist; return filePick.click(); }
+    if (b.dataset.toggle) {
+      const x = cache[b.dataset.toggle].find(y => y.id === b.dataset.id);
+      await saveRows(b.dataset.toggle, [{...x, active: !x.active}]);
+    }
+    if (b.dataset.rename) {
+      const name = await TT.dialog({title: `Rename ${b.dataset.rename}`,
+        text: "The full name people see. The short name stays, because timetables and accounts use it.",
+        body: `<label class="field"><span>Full name</span><input class="input" name="name" maxlength="120" required></label>`,
+        actions: [{label: "Cancel"}, {label: "Save", kind: "primary",
+          run: (d) => d.querySelector("form").name.value}]});
+      if (!name) return;
+      await api("/api/college/departments", {method: "POST", body: {code: b.dataset.rename, name}});
+    }
+    if (b.dataset.retire) {
+      const active = b.dataset.active !== "1";
+      await api("/api/college/departments", {method: "POST", body: {code: b.dataset.retire,
+        name: b.closest("tr").children[1].textContent, active}});
+      TT.toast(active ? `${b.dataset.retire} is back in use.`
+        : `${b.dataset.retire} is retired: it can no longer be picked for new timetables.`);
+    }
+    if (b.dataset.unhold) {
+      await api(`/api/college/holds/${b.dataset.unhold}`, {method: "DELETE"});
+      TT.toast("Hold removed.");
+    }
+    await draw();
+  } catch (e) { TT.toast(e.message, true); }
+});
+
+TT.boot("college", ["admin"]).then(st => {
+  me = st.user;
+  setTabs();
+  return draw();
+}).catch(() => {});
+</script>
+</body>
+</html>

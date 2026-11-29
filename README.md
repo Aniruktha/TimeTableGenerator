@@ -1,13 +1,42 @@
-# AMCS Timetable Generator
+# Timetable
 
-A CP-SAT timetable generator for the AMCS department at PSG College of
-Technology, Coimbatore. This is **stage 1 of 4** — a deliberately small,
-provable slice, not the whole department.
+A college timetable generator with a sign-in portal. The timetable office
+builds the week in the browser, a CP-SAT solver works out a clash-free
+timetable, an independent checker re-verifies every rule, and once it is
+published every **teacher** and **student** signs in and sees their own week.
+
+Built for the AMCS department at PSG College of Technology, Coimbatore. The
+rules are general: any department that has rooms, teachers, classes, subjects
+and two-period labs fits.
+
+**Version 1.0.0.** See [CHANGELOG.md](CHANGELOG.md).
+
+| Who | Signs in to | Can |
+| --- | --- | --- |
+| Administrator | **Build · Published · People** | enter data, generate, publish, roll back, manage logins |
+| Teacher | **My timetable** | see every period they take: class, room, today first; print it |
+| Student | **My timetable** | see their class's week, subjects and faculty; print it |
+
+## Quick start
 
 ```bash
 uv sync
-uv run tt web                          # browser UI at http://127.0.0.1:8000
+uv run tt web                          # http://127.0.0.1:8000
 ```
+
+The first visit asks you to create the administrator account. Then:
+
+1. **Build**: load an example or enter your rooms, teachers, classes and
+   subjects, then press **Generate**.
+2. Check the result and press **Publish**.
+3. **People → Add every teacher** creates a login for each teacher in the
+   live timetable. **Import students (CSV)** takes `roll_no, name, class`.
+   Hand out the temporary passwords; everyone picks their own the first time
+   they sign in.
+
+To put it on a server for the whole college, see
+[docs/DEPLOY.md](docs/DEPLOY.md) (Docker, HTTPS, backups). How each role uses
+it is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 Or from the terminal:
 
@@ -16,7 +45,8 @@ uv run tt --data data/tiny_demo.yaml solve      # small demo, solves in under a 
 uv run tt check                        # validate the instance, look for impossibilities
 uv run tt workload                     # per-staff load: where infeasibility comes from
 uv run tt solve --time 120 --rooms     # generate, verify, print, export
-open out/timetable.html
+uv run tt user list                    # sign-in accounts (also: user add, user passwd)
+uv run tt backup                       # copy the site database safely while it runs
 ```
 
 ---
@@ -31,6 +61,27 @@ line they come from one YAML file. Two ready-made ones are bundled in `data/`:
 | --- | --- |
 | `data/tiny_demo.yaml` | One class, four courses, four staff. Solves optimally in ~0.2s. Start here. |
 | `data/amcs_sem2.yaml` | The real slice — four M.Sc. branches, 40 courses, 27 staff. Needs 60–120s. |
+| `data/demo_*.yaml` | Six **invented** departments (CSE, IT, ECE, EEE, MECH, CIVIL), four classes each, sharing a Science & Humanities teaching pool and the physics and chemistry labs. Not real people or timetables. |
+
+### A whole demo college in one command
+
+```bash
+TTGEN_HOME=/tmp/tt-demo uv run tt demo        # about 4 minutes
+TTGEN_HOME=/tmp/tt-demo uv run tt web
+```
+
+`tt demo` fills an **empty** site with seven departments: the real AMCS slice
+plus the six invented ones. It adds the departments, the college lists of
+teachers and rooms, a college-wide hold, a generated and published timetable
+for each department (each fitted around the ones before it), and about 200
+logins: a college administrator (`principal`), one office account per
+department (`cse.office`, ...), every teacher, and three students per class.
+Every login shares one password, which the command prints; the full list is
+written to `state/demo-logins.csv`. It refuses to run on a site that already
+has accounts, and must never be used on a site real students use.
+
+`tt demo --only AMCS CSE` loads just those; `--time` sets the seconds per
+department; `--password` chooses the shared password.
 
 **Output** is a timetable in three views (per class, per staff member, per
 room) plus two exports:
@@ -44,11 +95,7 @@ room) plus two exports:
 
 ### In the browser
 
-```bash
-uv run tt web
-```
-
-Six steps, one thing at a time: **Start → Rooms → Teachers → Classes →
+`uv run tt web`, sign in as an administrator, open **Build**. Six steps, one thing at a time: **Start → Rooms → Teachers → Classes →
 Subjects → Generate**. Each step has its own small form — add a row, edit it,
 delete it — and its own CSV importer, so a spreadsheet of rooms and a
 spreadsheet of subjects go in separately rather than as one large file. Every
@@ -57,13 +104,12 @@ per-row what it accepted and what it refused, with the reason.
 
 The first step is a **library**, so nothing lives only in your Downloads
 folder. It lists the bundled examples from `data/*.yaml` and, below them, your
-own setups. **Save to this site** stores the current one under `data/saved/`
-and it appears in the list straight away; **Open** brings it back, **Delete**
-removes it. Saving under a name already used updates that entry rather than
-piling up copies.
+department's own setups. **Save to this site** stores the current one in the
+site database and it appears in the list straight away; **Open** brings it
+back, **Delete** removes it. Saving under a name your department already used
+updates that entry, unless someone else changed it since you opened it.
 
-`data/saved/` is gitignored — your working setups are yours, not part of the
-project. Drop any `.yaml` into `data/` itself to have it listed as a bundled
+Drop any `.yaml` into `data/` itself to have it listed as a bundled
 example instead. **Download as file** and **Open a file** still move setups on
 and off the machine, and it is all the same YAML the CLI reads.
 
@@ -78,7 +124,7 @@ Error messages are rewritten into something actionable — "PART needs a lab
 holding at least 40 students, and you don't have one. Add a bigger lab, or
 split the subject into batches" rather than the solver's own wording.
 
-The solver runs locally. Nothing is uploaded anywhere.
+The solver runs on your own server. Nothing is sent anywhere else.
 
 ### In the terminal
 
@@ -167,6 +213,17 @@ are both legal. The only thing that steers *where* the free periods land is
 S1: a free period stranded in the middle of a day is penalised heavily, so
 they collect at the start or end of days instead.
 
+### A weekly limit
+
+`max_free_per_week: 2` at the top of a setup (the Start step's **Most free
+periods a class may have in a week**; new setups in the browser start at 2)
+caps every class's free periods. Every period a class is not taught counts,
+first and last periods of a day included; college-wide holds do not. Because
+the count is subtraction, a class over the limit is refused before solving
+with the number of periods to add -- e.g. the shipped AMCS week needs 4-5 more
+per class, or the 7-period day below. The verifier re-counts it (H20). A setup
+without the field has no limit.
+
 The old per-day class settings (`min_periods_per_day`, `max_periods_per_day`
 and `free_policy` on a class, and the `load_imbalance` / `free_bunching`
 weights) are refused on load with a message saying to delete them — they are
@@ -242,8 +299,9 @@ are fixed by the syllabus before the solver ever runs. The real Sem-2
 timetables carry 33–34 hours, so **6–7 free periods per week is what the
 department actually schedules today**, not 2. What you *can* control is *where*
 the free periods land, which is why the model counts free periods per week and
-only penalises mid-day holes. If you genuinely need ≤2 free periods, you need
-~38 hours of curriculum, and that is a decision for the board of studies.
+only penalises mid-day holes. To hold every class to ≤2 free periods, set
+`max_free_per_week: 2` and either give each class ~38 hours (library,
+tutorial, mentoring) or drop to a 7-period day.
 
 **2. Period 8 (16:20–17:10) is real but lightly used**, and the printed grid has
 12 columns of which only 8 are ever used at these semesters. Sem-6 BSc uses
@@ -276,10 +334,12 @@ and `tt check` tries to say why in words before the solver ever runs.
 | H11 | Pinned activities land where they are pinned (e.g. the common tutor-ward hour) | same |
 | H12 | Staff unavailability windows are respected — visiting faculty, other-department commitments | `model._hard_availability` |
 | H14 | No staff member exceeds `max_periods_per_day` | `model._hard_staff_clash` |
-| H15 | Every parallel lab batch gets its own staff **and its own room**, simultaneously | `model._hard_rooms` |
+| H15 | Every parallel lab batch gets its own staff **and its own room**, simultaneously (the checker confirms the batches meet at the same times) | `model._hard_rooms` |
 | H16 | College-wide blocked slots stay empty | `model._hard_availability` |
 | H17 | No staff member teaches more than `max_consecutive` periods in a row (0 = no limit; short breaks don't reset the count) | `model._hard_staff_clash` |
 | H18 | Locked periods of a baseline stay in their slot and room | `model._baseline` |
+| H19 | A teacher or room shared with another department keeps clear of every period it has in that department's live timetable, matched by clock time. Its daily cap and longest run count those periods too | `elsewhere`, `model._hard_availability`, `model._hard_rooms` |
+| H20 | A class has at most `max_free_per_week` free periods a week, when set | `preflight.check`, `model._hard_group_clash` |
 
 There is no H13 any more: it bounded a class's periods per day, which is a
 per-day free-period rule. Free periods are counted per week (see above).
@@ -370,10 +430,20 @@ src/ttgen/model.py      the CP-SAT model — hard constraints, then soft
 src/ttgen/baseline.py   published timetable as a baseline: load, locks, diff
 src/ttgen/verify.py     independent re-check of a solution
 src/ttgen/report.py     class / staff / room views, CSV + HTML export
-src/ttgen/cli.py        tt check | workload | solve | web
-src/ttgen/web.py        FastAPI app: JSON API over the same solver
-src/ttgen/static/       the single-page browser UI
-tests/                  one test per hard constraint, on tiny fast instances
+src/ttgen/cli.py        tt check | workload | solve | web | serve | user | backup | demo
+src/ttgen/demo.py       the invented demo departments, and `tt demo` to load a demo college
+src/ttgen/web.py        FastAPI app: builder API, pages, request guards
+src/ttgen/accounts.py   sign-in, sessions, roles, the accounts API
+src/ttgen/publish.py    publishing versions; each person's slice of the live one
+src/ttgen/jobs.py       the background queue that generating runs in
+src/ttgen/college.py    checking a setup against the college list of teachers and rooms
+src/ttgen/store.py      the SQLite database: accounts, publications, setups, drafts,
+                        departments, college lists, activity; numbered migrations
+src/ttgen/settings.py   deployment settings from the environment
+src/ttgen/static/       login, portal, builder, people and published pages
+docs/                   deployment guide, user guide
+Dockerfile, compose.yaml  one-container deployment
+tests/                  every hard constraint, plus sign-in / roles / publishing over HTTP
 ```
 
 ## Not modelled yet

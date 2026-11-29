@@ -3,38 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Timetable Maker</title>
+<title>Build · Timetable</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
 <style>
-/* Deliberately a single light theme. The people using this are looking at a
-   printed-timetable-shaped thing; a dark UI fights that. */
-:root{
-  --bg:#f6f4f1; --card:#fff; --ink:#332f2b; --muted:#847b72; --line:#e8e2db;
-  --brand:#5b57d1; --brand-soft:#eeedfd; --brand-ink:#403cae;
-  --green:#0f7a52; --green-soft:#e7f6ef;
-  --amber:#a86a12; --amber-soft:#fdf3e3;
-  --red:#c0392b; --red-soft:#fceeec;
-  --lab:#e9f2ff; --activity:#fff5e0; --free:#faf9f7;
-  --shadow:0 1px 2px rgba(40,30,20,.05), 0 6px 18px rgba(40,30,20,.05);
-  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --r:14px;
-}
-*{box-sizing:border-box}
-html{color-scheme:light}
-body{margin:0;background:var(--bg);color:var(--ink);
-  font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+/* Colours, fonts and the top bar come from app.css; this page adds the
+   builder's own pieces. Deliberately light: it is printed-timetable-shaped. */
 h1,h2,h3{margin:0;font-weight:650;letter-spacing:-.015em}
 p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 
-.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 20px}
+@media (max-width:760px){.wrap{padding:0 16px}}
 
-/* ---------------------------------------------------------------- header */
-header{background:var(--card);border-bottom:1px solid var(--line)}
-.hrow{display:flex;align-items:center;gap:14px;padding:16px 0}
-.logo{width:34px;height:34px;border-radius:10px;background:var(--brand);
-  display:grid;place-items:center;color:#fff;font-weight:700;flex:none}
-.htext h1{font-size:17px}
-.htext p{font-size:13px;color:var(--muted)}
+/* ---------------------------------------------------------- page heading */
+.hrow{display:flex;align-items:flex-end;gap:14px;padding:26px 0 16px;flex-wrap:wrap}
+.htext h1{font-size:26px;letter-spacing:-.025em}
+.htext p{font-size:14px;color:var(--muted);margin-top:3px}
 .spacer{flex:1}
 
 /* ----------------------------------------------------------------- steps */
@@ -226,6 +211,8 @@ table.tt td.sel{box-shadow:inset 0 0 0 3px var(--brand)!important}
 .actionbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:11px 14px;
   border:1px solid var(--brand);background:var(--brand-soft);border-radius:11px;margin:0 0 14px}
 .actionbar b{font-weight:650}
+.sharedbar{display:flex;gap:10px;align-items:flex-start;padding:10px 22px;font-size:13.5px;
+  background:var(--brand-soft);color:var(--brand-ink);border-bottom:1px solid var(--line)}
 .pendbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:11px 22px;
   background:var(--amber-soft);color:var(--amber);border-bottom:1px solid var(--line)}
 [hidden]{display:none!important}
@@ -235,10 +222,9 @@ table.tt td.sel{box-shadow:inset 0 0 0 3px var(--brand)!important}
 
 <header>
   <div class="wrap hrow">
-    <div class="logo">TT</div>
     <div class="htext">
-      <h1>Timetable Maker</h1>
-      <p>Build a clash-free weekly timetable</p>
+      <h1>Build a timetable</h1>
+      <p>Rooms, teachers, classes and subjects in — a clash-free week out. Publish it when it looks right.</p>
     </div>
     <div class="spacer"></div>
     <div class="btnrow">
@@ -263,9 +249,12 @@ table.tt td.sel{box-shadow:inset 0 0 0 3px var(--brand)!important}
     <div class="spinner"></div>
     <h3 id="ovtitle">Working…</h3>
     <p id="ovtext"></p>
+    <p id="ovprog" style="margin-top:8px;font-variant-numeric:tabular-nums"></p>
+    <button class="btn" id="ovstop" hidden style="margin-top:14px">Stop — keep the best so far</button>
   </div>
 </div>
 
+<script src="/static/app.js"></script>
 <script>
 "use strict";
 
@@ -279,6 +268,8 @@ const DAYS_ALL = ["MON","TUE","WED","THU","FRI","SAT","SUN"];
 function blankSetup() {
   return {
     name: "My timetable",
+    department: "",
+    max_free_per_week: 2,
     grid: {
       days: ["MON","TUE","WED","THU","FRI"],
       periods: [
@@ -295,6 +286,9 @@ function blankSetup() {
 }
 
 let S = blankSetup();
+let ME = null;          // the signed-in administrator
+let DEPTS = [];         // departments this administrator can pick
+let opened = null;      // {title, department, version} of the saved setup being edited
 let step = 0;
 let result = null;      // last solve response
 let tab = "classes";
@@ -417,6 +411,18 @@ function demandFor(gid) {
   }, 0);
 }
 const freeFor = (gid) => slotsInWeek() - demandFor(gid);
+/* The college's weekly limit on a class's free periods, or null for none. */
+const freeCap = () => (S.max_free_per_week === "" || S.max_free_per_week == null)
+  ? null : +S.max_free_per_week;
+const overCap = (gid) => freeCap() !== null && freeFor(gid) > freeCap();
+
+/* The longest day that keeps a class within the free-period limit while
+   still fitting its teaching, or null if no day length does. */
+function dayWithinCap(gid) {
+  const demand = demandFor(gid), days = S.grid.days.length, cap = freeCap();
+  const per = Math.floor((demand + cap) / days);
+  return per * days >= demand && per > 0 ? {periods: per, free: per * days - demand} : null;
+}
 
 /* The shortest day that would leave `want` free periods a week, and what it
    would actually leave -- days x periods rarely lands on the number exactly. */
@@ -439,7 +445,90 @@ function working(title, text) {
   $("ovtext").textContent = text || "";
   $("overlay").hidden = false;
 }
-const done = () => { $("overlay").hidden = true; };
+const done = () => {
+  $("overlay").hidden = true; $("ovstop").hidden = true; $("ovprog").textContent = "";
+};
+
+/* Generating runs on the server in the background: /api/solve answers with a
+   job, and the page asks how it is going until the answer is ready. */
+let runningJob = null;
+
+async function getJSON(path) {
+  const r = await fetch(path);
+  const data = await r.json().catch(() => ({detail: "the server sent something unreadable"}));
+  if (!r.ok) throw Object.assign(new Error(data.detail || "something went wrong"), {status: r.status});
+  return data;
+}
+
+function showProgress(d) {
+  const p = $("ovprog");
+  if (d.stopping) p.textContent = "Stopping…";
+  else if (d.state === "queued")
+    p.textContent = d.position > 1
+      ? `Waiting for ${d.position - 1} other timetable${d.position > 2 ? "s" : ""} to finish first…`
+      : "Waiting for the timetable being made now to finish…";
+  else {
+    const left = Math.max(0, Math.round(d.time_limit - d.elapsed));
+    p.textContent = `${Math.round(d.elapsed)}s so far — at most ${left}s more`;
+  }
+}
+
+async function waitForJob(first) {
+  let d = first, misses = 0;
+  runningJob = d.job;
+  $("ovstop").hidden = false; $("ovstop").disabled = false;
+  try {
+    while (d.state === "queued" || d.state === "running") {
+      showProgress(d);
+      await new Promise(r => setTimeout(r, 1500));
+      try { d = await getJSON(`/api/jobs/${first.job}`); misses = 0; }
+      catch (e) {
+        // a dropped connection is retried; a job the server no longer knows is not
+        if (e.status === 404 || ++misses > 5) throw e;
+      }
+    }
+  } finally { runningJob = null; }
+  if (d.state === "done") return d.result;
+  if (d.state === "cancelled") return {ok: false, stage: "search", status: "CANCELLED"};
+  throw new Error(d.detail || "generating failed on the server");
+}
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-college]");
+  if (b) pickFromCollege(b.dataset.college);
+});
+
+// every edit, not only step changes, counts as unsaved work
+document.addEventListener("input", () => { if (step > 0) autosave(); });
+document.addEventListener("change", () => { if (step > 0) autosave(); });
+
+$("ovstop").addEventListener("click", async () => {
+  if (!runningJob) return;
+  $("ovstop").disabled = true;
+  $("ovprog").textContent = "Stopping…";
+  await fetch(`/api/jobs/${runningJob}/cancel`, {method: "POST"}).catch(() => {});
+});
+
+/* Unsaved work survives a closed tab or an expired sign-in: the setup is
+   kept in this browser until it is saved or replaced. Browser storage may be
+   unavailable (private windows); then this simply does nothing. */
+const AUTOSAVE = "tt.build.unsaved";
+let autosaveTimer = null;
+function autosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    try { localStorage.setItem(AUTOSAVE, JSON.stringify({at: Date.now(), setup: S})); }
+    catch (_) { /* storage unavailable */ }
+  }, 400);
+}
+function unsavedWork() {
+  try {
+    const got = JSON.parse(localStorage.getItem(AUTOSAVE) || "null");
+    return got && got.setup && (got.setup.rooms || []).length + (got.setup.courses || []).length
+      ? got : null;
+  } catch (_) { return null; }
+}
+function forgetUnsaved() { try { localStorage.removeItem(AUTOSAVE); } catch (_) {} }
 
 /* ============================================================ networking */
 
@@ -494,9 +583,10 @@ const IMPORTS = {
     example: ["Room 101","classroom","60",""],
     example2: ["Lab A","lab","30","python;java"],
     hint: "<code>type</code> is <code>classroom</code> or <code>lab</code>. " +
-          "<code>facilities</code> is optional, separate several with <code>;</code>.",
+          "<code>facilities</code> is optional, separate several with <code>;</code>. " +
+          "An optional <code>id</code> column keeps the college's id for each room.",
     make: (r, taken) => ({
-      id: slug(r.name || r.id, taken),
+      id: r.id ? r.id.trim() : slug(r.name, taken),
       kind: (r.type || "classroom").toLowerCase() === "lab" ? "lab" : "classroom",
       capacity: +r.seats || 40,
       facilities: (r.facilities || "").split(";").map(x=>x.trim()).filter(Boolean),
@@ -509,9 +599,10 @@ const IMPORTS = {
     example2: ["Deepak N","visiting","MON;WED","4", ""],
     hint: "<code>type</code> is <code>regular</code>, <code>visiting</code> or " +
           "<code>other_dept</code>. <code>unavailable</code> lists whole days " +
-          "they cannot come, separated by <code>;</code>.",
+          "they cannot come, separated by <code>;</code>. An optional <code>id</code> " +
+          "column keeps the college's id for each teacher.",
     make: (r, taken) => ({
-      id: slug(r.name, taken),
+      id: r.id ? r.id.trim() : slug(r.name, taken),
       name: r.name,
       kind: ({visiting:"visiting", other_dept:"other_dept"})[(r.type||"").toLowerCase()] || "internal",
       unavailable: (r.unavailable || "").split(";").map(x=>x.trim().toUpperCase())
@@ -568,6 +659,60 @@ const IMPORTS = {
     },
   },
 };
+
+/* The college list: teachers and rooms with the ids every department uses. */
+function collegeButton(kind) {
+  return `<div class="note info" style="margin-bottom:16px"><span class="ico">&#9733;</span><span>
+    ${kind === "staff" ? "Teachers who also work in other departments" : "Rooms other departments also use"}
+    must have the same id everywhere — pick them from the college list so they do.
+    <button class="btn tiny" data-college="${kind}" style="margin-left:6px">Add from college list…</button></span></div>`;
+}
+
+async function pickFromCollege(kind) {
+  let list;
+  try { list = (await TT.api(`/api/college/${kind === "staff" ? "staff" : "rooms"}`))[kind === "staff" ? "staff" : "rooms"]; }
+  catch (e) { return toast("Could not load the college list: " + e.message, true); }
+  const have = new Set(S[kind].map(x => x.id.toLowerCase()));
+  const avail = list.filter(x => x.active && !have.has(x.id.toLowerCase()));
+  if (!list.length) return toast("The college list is empty — a college administrator fills it on the College page.", true);
+  if (!avail.length) return toast("Everyone on the college list is already here.");
+  const label = (x) => kind === "staff"
+    ? `${esc(x.name)} <span style="color:var(--muted)">${esc(x.id)}${x.department ? " · " + esc(x.department) : ""}</span>`
+    : `${esc(x.id)} <span style="color:var(--muted)">${x.kind === "lab" ? "Lab" : "Classroom"} · ${x.capacity} seats</span>`;
+  const picked = await TT.dialog({
+    title: kind === "staff" ? "Add teachers from the college list" : "Add rooms from the college list",
+    wide: true,
+    body: `<input class="input" name="q" type="search" placeholder="Search…" style="margin-bottom:10px">
+      <div style="max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 10px">
+      ${avail.map((x, i) => `<label data-row="${esc((x.name || "") + " " + x.id).toLowerCase()}"
+        style="display:flex;gap:8px;align-items:center;padding:5px 0">
+        <input type="checkbox" name="pick" value="${i}"> ${label(x)}</label>`).join("")}</div>`,
+    onOpen: (d) => {
+      const q = d.querySelector("[name=q]");
+      q.oninput = () => d.querySelectorAll("[data-row]").forEach(el =>
+        el.hidden = !el.dataset.row.includes(q.value.trim().toLowerCase()));
+    },
+    actions: [{label: "Cancel"}, {label: "Add selected", kind: "primary", run: (d) =>
+      [...d.querySelectorAll("[name=pick]:checked")].map(c => avail[+c.value])}],
+  });
+  if (!picked || !picked.length) return;
+  for (const x of picked) {
+    S[kind].push(kind === "staff"
+      ? {id: x.id, name: x.name, kind: x.kind, unavailable: [], max_periods_per_day: 6, max_consecutive: 0}
+      : {id: x.id, kind: x.kind, capacity: x.capacity, facilities: x.facilities || []});
+  }
+  toast(`Added ${picked.length}.`);
+  render();
+}
+
+function collegeNote(c) {
+  if (!c || !c.warnings || !c.warnings.length) return "";
+  const more = c.warnings.length - 8;
+  return `<div class="note warn" style="margin-top:10px"><span class="ico">&#9733;</span><span>
+    <b>Check these against the college list</b> — a shared teacher or room under the wrong id
+    is not protected from clashes with other departments:<br>
+    ${c.warnings.slice(0, 8).map(esc).join("<br>")}${more > 0 ? `<br>…and ${more} more` : ""}</span></div>`;
+}
 
 function templateCSV(key) {
   const c = IMPORTS[key];
@@ -664,11 +809,39 @@ function render() {
     viewStart, viewRooms, viewTeachers, viewClasses, viewSubjects, viewGenerate
   ][step]();
   nav();
-  if (step === 0) { loadSamples(); loadSaved(); }
+  if (step === 0) { loadSamples(); loadSaved(); offerUnsaved(); }
+  else autosave();
   window.scrollTo({top:0, behavior:"smooth"});
 }
 
 /* ------------------------------------------------------------- 1. start */
+
+/* A department administrator always works on their own department; a college
+   administrator picks one of the college's departments. */
+function deptPicker(attrs) {
+  if (ME && !ME.college_admin)
+    return `<select ${attrs} disabled><option>${esc(ME.department)}</option></select>`;
+  const codes = DEPTS.filter(d => d.active).map(d => d.code);
+  const cur = S.department || "";
+  const extra = cur && !codes.some(c => c.toLowerCase() === cur.toLowerCase())
+    ? `<option value="${esc(cur)}" selected>${esc(cur)} (not on the college list yet)</option>` : "";
+  return `<select ${attrs}><option value="">— choose a department —</option>${extra}${
+    DEPTS.filter(d => d.active).map(d => `<option value="${esc(d.code)}" ${
+      d.code.toLowerCase() === cur.toLowerCase() ? "selected" : ""}>${esc(d.code)}${
+      d.name && d.name !== d.code ? " — " + esc(d.name) : ""}</option>`).join("")}</select>`;
+}
+
+function offerUnsaved() {
+  const got = unsavedWork();
+  const box = $("unsaved");
+  if (!box) return;
+  if (!got || JSON.stringify(got.setup) === JSON.stringify(S)) { box.innerHTML = ""; return; }
+  const when = new Date(got.at).toLocaleString();
+  box.innerHTML = `<div class="note warn"><span class="ico">&#8635;</span><span>
+    <b>You have unsaved work from ${esc(when)}</b> — “${esc(got.setup.name || "untitled")}”.
+    <button class="btn tiny" data-unsaved="restore">Bring it back</button>
+    <button class="btn tiny" data-unsaved="drop">Throw it away</button></span></div>`;
+}
 
 function viewStart() {
   return `<div class="card">
@@ -678,6 +851,7 @@ function viewStart() {
          works out a weekly timetable where nobody is double-booked. Five short steps.</p>
     </div>
     <div class="inner">
+      <div id="unsaved"></div>
       <div class="sec-title">Never done this before?</div>
       <div class="note info"><span class="ico">&#128161;</span>
         <span>Load a ready-made example, press <b>Generate</b>, and see what comes out.
@@ -694,6 +868,22 @@ function viewStart() {
       <div class="f" style="max-width:420px">
         <input type="text" data-set="name" value="${esc(S.name)}" placeholder="e.g. Semester 2, 2025-26">
         <p class="help">This name appears at the top of the printed timetable.</p>
+      </div>
+      <div class="f" style="max-width:420px;margin-top:18px">
+        <label>Department</label>
+        ${deptPicker('data-set="department"')}
+        <p class="help">Each department has its own live timetable. Teachers and rooms
+          that other departments also use are kept clear of the periods they already
+          have there — give a shared teacher or room the same ID in every department.</p>
+      </div>
+      <div class="f" style="max-width:420px;margin-top:18px">
+        <label>Most free periods a class may have in a week</label>
+        <input type="number" min="0" data-set="max_free_per_week" style="max-width:120px"
+          value="${freeCap() === null ? "" : freeCap()}" placeholder="no limit">
+        <p class="help">Every period a class is not taught counts, first and last periods
+          included. The number comes from the hours: a class taught 33 periods in a
+          40-period week always has 7. A class over the limit has to be given more hours
+          or a shorter day before a timetable can be made. Leave empty for no limit.</p>
       </div>
 
       <div class="sec-title">The school week</div>
@@ -745,6 +935,7 @@ function viewRooms() {
          <b>Lab</b> — practical subjects will only ever be put in those.</p>
     </div>
     <div class="inner">
+      ${collegeButton("rooms")}
       ${S.rooms.length ? `<table class="list">
         <tr><th>Room</th><th>Type</th><th class="num">Seats</th><th>Facilities</th><th></th></tr>
         ${rows}</table>`
@@ -803,6 +994,7 @@ function viewTeachers() {
          will work around them.</p>
     </div>
     <div class="inner">
+      ${collegeButton("staff")}
       ${S.staff.length ? `<table class="list">
         <tr><th>Name</th><th>Type</th><th class="num">Max periods/day</th>
             <th class="num">Max in a row</th><th>Days off</th><th></th></tr>${rows}</table>`
@@ -847,6 +1039,16 @@ function freeSummary(gid) {
   const demand = demandFor(gid), free = freeFor(gid), slots = slotsInWeek();
   if (!demand) return "";
   const alt = shorterDay(gid, 1);
+  if (free >= 0 && overCap(gid)) {
+    const cap = freeCap(), fit = dayWithinCap(gid);
+    return `<div class="note bad"><span class="ico">&#9888;</span><span>
+      This class has <b>${demand}</b> periods of subjects and the week holds
+      <b>${slots}</b>, so it would have <b>${free} free periods</b> a week — more than
+      the <b>${cap}</b> allowed (Start step). Add <b>${free - cap}</b> more period${free - cap === 1 ? "" : "s"}
+      of teaching (library, tutorial, mentoring…)${fit && fit.periods < S.grid.periods.length
+        ? `, or shorten the day to <b>${fit.periods} periods</b>, which leaves ${fit.free} free`
+        : ""}.</span></div>`;
+  }
   return `<div class="note ${free < 0 ? "bad" : "info"}"><span class="ico">&#8505;</span><span>
     This class has <b>${demand}</b> periods of subjects and the week holds
     <b>${slots}</b> (${S.grid.days.length} days &times; ${S.grid.periods.length}
@@ -873,7 +1075,8 @@ function viewClasses() {
       <td>${g.home_room ? esc(g.home_room) : '<span style="color:var(--muted)">any</span>'}</td>
       <td class="num">${subj.length}</td>
       <td class="num">${demandFor(g.id)} / ${slotsInWeek()}</td>
-      <td class="num" style="${free < 0 ? "color:var(--red);font-weight:700" : ""}">${free}</td>
+      <td class="num" style="${free < 0 || overCap(g.id) ? "color:var(--red);font-weight:700" : ""}"
+        title="${overCap(g.id) ? `more than the ${freeCap()} allowed` : ""}">${free}</td>
       <td class="act">
         <button class="btn tiny" data-edit="groups" data-i="${i}">Edit</button>
         <button class="btn tiny danger" data-del="groups" data-i="${i}">Delete</button></td>
@@ -1115,6 +1318,25 @@ const TABS = {
   quality:"How good is it", download:"Print &amp; download",
 };
 
+/* What other departments' live timetables already gave our shared teachers
+   and rooms -- the periods this timetable had to keep clear of. */
+function sharedWarnings(e) {
+  if (!e || !e.warnings || !e.warnings.length) return "";
+  return `<div class="note warn" style="margin-top:10px"><span class="ico">!</span><span>
+    <b>Other departments' bookings may not all have been matched:</b><br>
+    ${e.warnings.map(esc).join("<br>")}</span></div>`;
+}
+
+function sharedNote(e, plain) {
+  if (!e || !e.departments.length) return "";
+  const who = [...e.staff.map(s => `${esc(s.name)} (${s.periods})`),
+               ...e.rooms.map(r => `room ${esc(r.id)} (${r.periods})`)];
+  const text = `Kept clear of what <b>${e.departments.map(esc).join(", ")}</b> already
+    ${e.departments.length === 1 ? "has" : "have"} live: ${who.slice(0, 8).join(", ")}${
+    who.length > 8 ? ` and ${who.length - 8} more` : ""} — periods already taken there.`;
+  return plain ? text : `<div class="sharedbar"><span>&#8644;</span><span>${text}</span></div>`;
+}
+
 function showResult() {
   const d = result, i = d.instance;
   const clean = d.violations.length === 0;
@@ -1130,7 +1352,10 @@ function showResult() {
       <div class="spacer"></div>
       <button class="btn" id="back">&larr; Change my inputs</button>
       <button class="btn" id="again" title="A different timetable; locked periods still hold">Try a different one</button>
+      <button class="btn primary" id="publish" ${clean && !pending ? "" : "disabled"}
+        title="${clean ? (pending ? "Re-plan first: you have changes waiting" : "Show this to students and teachers") : "This timetable failed the independent check"}">Publish&hellip;</button>
     </div>
+    ${sharedNote(d.elsewhere)}${sharedWarnings(d.elsewhere)}${collegeNote(d.college)}
     ${pending ? `<div class="pendbar"><span>&#9998; You asked to move <b>${pending}</b>
       period${pending===1?"":"s"}. Re-planning keeps everything else where it is unless it has to move.</span>
       <div class="spacer"></div>
@@ -1401,13 +1626,18 @@ async function runSolve(checkOnly) {
             "impossible, so one of these has to change first:", d.problems)
         : `<div class="note ok"><span class="ico">&#10003;</span><span>
             <b>Nothing obviously impossible.</b> Go ahead and generate.</span></div>`;
+      if (d.elsewhere && d.elsewhere.departments.length)
+        $("genmsg").insertAdjacentHTML("beforeend", `<div class="note info" style="margin-top:10px"><span class="ico">&#8644;</span>
+          <span>${sharedNote(d.elsewhere, true)}</span></div>`);
+      $("genmsg").insertAdjacentHTML("beforeend", sharedWarnings(d.elsewhere) + collegeNote(d.college));
       return;
     }
     const effortNow = document.querySelector("#effort") ? effort : (runSolve.lastEffort || 60);
     runSolve.lastEffort = effortNow;
     const base = baselineRows();
-    const d = await api("/api/solve", {instance: S, time: effortNow,
+    const started = await api("/api/solve", {instance: S, time: effortNow,
       seed: Math.floor(Math.random()*1e6), baseline: base.length ? base : null});
+    const d = started.job ? await waitForJob(started) : started;
     if (!d.ok) {
       // a re-plan started from the results page: go back to Generate to explain
       if (!$("genmsg")) { result = null; step = 5; render(); }
@@ -1424,6 +1654,8 @@ async function runSolve(checkOnly) {
         : `<div class="note bad"><span class="ico">&#9888;</span><span>
         ${d.status === "INFEASIBLE"
           ? "<b>No timetable exists for this data.</b> Something contradicts something else — the most common causes are a teacher with more hours than they have free slots, or too few rooms of one kind at the same time."
+          : d.status === "CANCELLED"
+          ? "<b>Stopped before a timetable was found.</b> Generate again and give it longer."
           : "<b>Ran out of time.</b> Try the Thorough setting, or reduce how tightly packed the week is."}</span></div>`;
       return;
     }
@@ -1448,7 +1680,15 @@ document.body.addEventListener("click", async (ev) => {
     "[data-tab],#back,#again,#btncheck,#btngen,#save,#download,#open,#reset," +
     "[data-pick],[data-act],#replan,[data-close],[data-unlockall],[data-loadprev]," +
     "[data-forgetprev],[data-unforbid]");
-  if (!t) return;
+  if (!t) {
+    const u = ev.target.closest("[data-unsaved]");
+    if (!u) return;
+    if (u.dataset.unsaved === "restore") {
+      const got = unsavedWork();
+      if (got) { S = normalise(got.setup); result = null; editing = null; step = 1; render(); }
+    } else { forgetUnsaved(); offerUnsaved(); }
+    return;
+  }
 
   /* the result grid: lock a period, or ask for it to move */
   if (t.dataset.pick) {
@@ -1564,7 +1804,9 @@ document.body.addEventListener("click", async (ev) => {
   if (t.id === "save")     return saveToSite();
   if (t.id === "reset") {
     if (!confirm("Clear everything and start again?")) return;
-    S = blankSetup(); step = 0; result = null; editing = null; return render();
+    S = blankSetup(); opened = null; step = 0; result = null; editing = null;
+    if (ME && !ME.college_admin) S.department = ME.department;
+    return render();
   }
 
   /* generate */
@@ -1589,6 +1831,9 @@ document.body.addEventListener("click", async (ev) => {
 document.body.addEventListener("input", (ev) => {
   const t = ev.target;
   if (t.dataset.set === "name") S.name = t.value;
+  if (t.dataset.set === "department") S.department = t.value;
+  if (t.dataset.set === "max_free_per_week")
+    S.max_free_per_week = t.value === "" ? null : Math.max(0, Math.floor(+t.value));
   if (t.dataset.per !== undefined) S.grid.periods[+t.dataset.per][t.dataset.k] = t.value;
   if (t.id === "c_kind" || t.id === "c_batches") {
     // batches only make sense for a lab; re-render the teacher pickers
@@ -1627,6 +1872,8 @@ function withoutPerDay(g) {
 /* Fill in anything a hand-written file left out, so the form never sees holes. */
 function normalise(raw) {
   const s = {...blankSetup(), ...raw};
+  // a file that says nothing about free periods has no limit (the server agrees)
+  s.max_free_per_week = raw.max_free_per_week ?? null;
   s.grid = {...blankSetup().grid, ...(raw.grid || {})};
   s.rooms = (raw.rooms || []).map(r => ({facilities:[], capacity:60, kind:"classroom", ...r}));
   s.staff = (raw.staff || []).map(x => ({kind:"internal", unavailable:[],
@@ -1715,7 +1962,10 @@ async function openStored(kind, id) {
     const r = await fetch(`/api/${kind}/${encodeURIComponent(id)}`);
     if (!r.ok) throw new Error("it is no longer there");
     const d = await api("/api/parse", {yaml: await r.text()});
-    S = normalise(d.instance); result = null; editing = null; step = 1; render();
+    S = normalise(d.instance); result = null; editing = null; step = 1;
+    const version = r.headers.get("X-Setup-Version");
+    opened = version ? {title: S.name, department: S.department || "", version: +version} : null;
+    render();
   } catch (e) { toast("Could not open that: " + e.message, true); }
   finally { done(); }
 }
@@ -1727,7 +1977,7 @@ async function loadSaved() {
     const {saved} = await (await fetch("/api/saved")).json();
     el.innerHTML = saved.length ? saved.map(x => `<div class="libitem">
         <div class="who"><b>${esc(x.name)}</b>
-          <span class="meta">${x.groups} class${x.groups===1?"":"es"} ·
+          <span class="meta">${ME && ME.college_admin ? `${esc(x.department || "No department")} · ` : ""}${x.groups} class${x.groups===1?"":"es"} ·
             ${x.courses} subjects · ${x.staff} teachers · ${x.rooms} rooms</span></div>
         <button class="btn tiny" data-open-saved="${esc(x.id)}">Open</button>
         <button class="btn tiny danger" data-del-saved="${esc(x.id)}"
@@ -1738,11 +1988,21 @@ async function loadSaved() {
   } catch { el.innerHTML = `<span style="color:var(--muted)">could not reach the server</span>`; }
 }
 
+/* Saving on top of the setup that was opened sends its version, so a save on
+   top of someone else's newer one is refused instead of replacing it. */
+function savedBody() {
+  const same = opened && opened.title.toLowerCase() === (S.name || "").toLowerCase()
+    && opened.department.toLowerCase() === (S.department || "").toLowerCase();
+  return {instance: S, title: S.name, ...(same ? {version: opened.version} : {})};
+}
+
 async function saveToSite() {
   if (!S.groups.length && !S.rooms.length)
     return toast("There is nothing to save yet.", true);
   try {
-    const d = await api("/api/saved", {instance: S, title: S.name});
+    const d = await api("/api/saved", savedBody());
+    opened = {title: S.name, department: S.department || "", version: d.version};
+    forgetUnsaved();
     toast(d.replaced ? `Updated “${d.name}” on this site.`
                      : `Saved “${d.name}” to this site.`);
     loadSaved();
@@ -1761,8 +2021,60 @@ async function loadSamples() {
   } catch { /* the page still works without examples */ }
 }
 
-render();
-loadSamples();
+/* ============================================================== publish */
+
+async function publishResult() {
+  const meta = await TT.dialog({
+    title: "Publish this timetable?",
+    text: "It becomes the department's live version: its students and teachers see their part of it at their next sign-in. The department's previous version is kept and can be put back. Other departments are not affected.",
+    body: `<label class="field"><span>Department</span>
+        ${deptPicker('class="input" name="department" required')}
+        <small>Publishing replaces only this department's live timetable.</small></label>
+      <label class="field"><span>Title</span>
+        <input class="input" name="title" value="${esc(S.name)}" maxlength="120" required>
+        <small>Shown to everyone, e.g. “Semester 2 · from 12 Jan”.</small></label>
+      <label class="field"><span>Note <span style="font-weight:400;color:var(--muted)">(optional)</span></span>
+        <input class="input" name="note" maxlength="500" placeholder="e.g. Lab B moved to Thursday from week 6"></label>`,
+    actions: [{label: "Cancel"}, {label: "Publish", kind: "primary", run: async (d) => {
+      const f = d.querySelector("form");
+      if (!f.department.disabled) S.department = f.department.value.trim();
+      return TT.api("/api/publications", {method: "POST",
+        body: {result_id: result.id, title: f.title.value, note: f.note.value,
+               department: S.department, setup: S}});
+    }}],
+  });
+  if (!meta) return;
+  // the setup now carries the timetable just published, so the next re-plan starts from it
+  try {
+    const d = await api("/api/saved", savedBody());
+    opened = {title: S.name, department: S.department || "", version: d.version};
+  } catch { /* publishing worked; saving is a bonus */ }
+  const go = await TT.dialog({title: "Published", text:
+    `“${meta.publication.title}” is live for ${meta.publication.department} as version ${meta.publication.id}. Its students and teachers can sign in and see it now.`,
+    actions: [{label: "Stay here"}, {label: "Add people", value: "/admin/people"},
+              {label: "See what people see", kind: "primary", value: "/my"}]});
+  if (go) location.href = go;
+}
+
+document.body.addEventListener("click", (ev) => {
+  if (ev.target.closest("#publish")) publishResult();
+});
+
+(async () => {
+  ME = (await TT.boot("build", ["admin"])).user;
+  try { DEPTS = (await TT.api("/api/college/departments")).departments; } catch { DEPTS = []; }
+  if (!ME.college_admin) S.department = ME.department;
+  const from = new URLSearchParams(location.search).get("from");
+  if (from) {
+    try {
+      const d = await TT.api(`/api/publications/${encodeURIComponent(from)}/setup`);
+      S = normalise(d.instance); step = 1;
+      toast(`Opened “${d.title}”. Generating stays close to the published timetable.`);
+    } catch (e) { toast("Could not open that version: " + e.message, true); }
+    history.replaceState(null, "", "/admin");
+  }
+  render();
+})();
 </script>
 </body>
 </html>

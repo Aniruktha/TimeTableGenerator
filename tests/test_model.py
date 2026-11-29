@@ -568,7 +568,8 @@ def test_long_day_grid_is_not_made_infeasible_by_penalty_bounds():
     raw = copy.deepcopy(BASE)
     raw["grid"] = {
         "days": ["MON"],
-        "periods": [{"id": i, "start": "00:00", "end": "00:00"} for i in range(1, 13)],
+        "periods": [{"id": i, "start": f"{7 + i:02d}:00", "end": f"{7 + i:02d}:50"}
+                    for i in range(1, 13)],
         "blocks": [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]],
     }
     raw["staff"] = [{"id": "A", "name": "Alpha", "max_periods_per_day": 12}]
@@ -579,3 +580,105 @@ def test_long_day_grid_is_not_made_infeasible_by_penalty_bounds():
     ]
     sol = solve(from_dict(raw))
     assert sol.ok
+
+
+# --- Rules that had no direct test -------------------------------------- #
+
+def test_verifier_catches_lab_batches_at_different_times():
+    # H15: parallel batches are one class-period, so they share their slots.
+    inst = _lab_two_batches("A", "B")
+    meetings = [
+        Meeting("G1", "LAB", "LAB", "lab", "MON", 1, 0, ("A",), "L1"),
+        Meeting("G1", "LAB", "LAB", "lab", "MON", 2, 0, ("A",), "L1"),
+        Meeting("G1", "LAB", "LAB", "lab", "TUE", 1, 1, ("B",), "L2"),
+        Meeting("G1", "LAB", "LAB", "lab", "TUE", 2, 1, ("B",), "L2"),
+    ]
+    problems = verify(inst, Solution(status="FEASIBLE", meetings=meetings))
+    assert any(p.startswith("H15") for p in problems), problems
+
+
+def test_solved_lab_batches_meet_together_in_separate_rooms():
+    inst = _lab_two_batches("A", "B")
+    sol = solve(inst)
+    assert sol.ok
+    by_batch = {s: {(m.day, m.period) for m in sol.meetings if m.section == s} for s in (0, 1)}
+    assert by_batch[0] == by_batch[1]
+    for slot in by_batch[0]:
+        rooms = {m.room for m in sol.meetings if (m.day, m.period) == slot}
+        assert len(rooms) == 2
+
+
+def test_verifier_reports_meetings_that_match_nothing():
+    inst = build()
+    meetings = [Meeting("G1", "NOPE", "NOPE", "theory", "MON", 1, 0, ("A",), "C1"),
+                Meeting("G1", "T1", "T1", "theory", "SUN", 1, 0, ("A",), "C1"),
+                Meeting("G1", "T1", "T1", "theory", "MON", 1, 0, ("Z",), "C1")]
+    problems = verify(inst, Solution(status="FEASIBLE", meetings=meetings))
+    assert any("unknown subject" in p for p in problems), problems
+    assert any("not a slot of the week" in p for p in problems), problems
+    assert any("unknown staff" in p for p in problems), problems
+
+
+def test_forbidden_slot_is_never_used():
+    # H12 on a subject: `forbid:` slots stay empty for it.
+    allowed = {("MON", 1), ("TUE", 1)}
+    forbid = [f"{d}:{p}" for d in ("MON", "TUE") for p in (1, 2, 3, 4) if (d, p) not in allowed]
+    inst = build(courses=[{"code": "T1", "group": "G1", "kind": "theory", "hours": 2,
+                           "forbid": forbid, "sections": [{"staff": ["A"]}]}])
+    sol = solve(inst)
+    assert sol.ok
+    assert {(m.day, m.period) for m in sol.meetings} == allowed
+
+
+def test_verifier_catches_a_forbidden_slot():
+    inst = build(courses=[{"code": "T1", "group": "G1", "kind": "theory", "hours": 2,
+                           "forbid": ["MON:1"], "sections": [{"staff": ["A"]}]}])
+    meetings = [Meeting("G1", "T1", "T1", "theory", d, 1, 0, ("A",), "C1")
+                for d in ("MON", "TUE")]
+    problems = verify(inst, Solution(status="FEASIBLE", meetings=meetings))
+    assert any(p.startswith("H12") and "forbidden" in p for p in problems), problems
+
+
+def test_staff_daily_cap_holds_in_the_solution():
+    # H14: four one-hour subjects for one teacher, at most 2 a day, 2 days.
+    inst = build(
+        staff=[{"id": "A", "name": "Alpha", "max_periods_per_day": 2}],
+        courses=[{"code": f"T{i}", "group": "G1", "kind": "theory", "hours": 1,
+                  "sections": [{"staff": ["A"]}]} for i in range(4)],
+    )
+    sol = solve(inst)
+    assert sol.ok
+    for day in ("MON", "TUE"):
+        assert sum(1 for m in sol.meetings if m.day == day) == 2
+
+
+def test_verifier_catches_a_lab_changing_room_mid_session():
+    inst = build(courses=[{"code": "LAB", "group": "G1", "kind": "lab", "hours": 2,
+                           "sections": [{"staff": ["A"], "seats": 30}]}],
+                 groups=[{"id": "G1", "name": "Group One", "strength": 30}])
+    meetings = [Meeting("G1", "LAB", "LAB", "lab", "MON", 1, 0, ("A",), "L1"),
+                Meeting("G1", "LAB", "LAB", "lab", "MON", 2, 0, ("A",), "L2")]
+    problems = verify(inst, Solution(status="FEASIBLE", meetings=meetings))
+    assert any("changes room mid-lab" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("grid, message", [
+    ({"days": ["MON", "MON"]}, "listed twice"),
+    ({"periods": [{"id": 1, "start": "9am", "end": "10:00"}]}, "not a time"),
+    ({"periods": [{"id": 1, "start": "10:00", "end": "09:00"}]}, "end after it starts"),
+    ({"periods": [{"id": 1, "start": "09:00", "end": "10:00"},
+                  {"id": 2, "start": "09:30", "end": "10:30"}]}, "overlap in time"),
+    ({"periods": [{"id": 1, "start": "09:00", "end": "10:00"}],
+      "blocks": [[1, 2]]}, "not in the day"),
+    ({"periods": [{"id": 1, "start": "08:00", "end": "09:00"},
+                  {"id": 2, "start": "09:00", "end": "10:00"},
+                  {"id": 3, "start": "10:00", "end": "11:00"}],
+      "blocks": [[1, 3]]}, "adjacent"),
+    ({"periods": [{"id": 1, "start": "08:00", "end": "09:00"},
+                  {"id": 2, "start": "09:00", "end": "10:00"},
+                  {"id": 3, "start": "10:00", "end": "11:00"}],
+      "blocks": [[1, 2], [2, 3]]}, "overlaps another block"),
+])
+def test_a_grid_that_makes_no_sense_is_refused(grid, message):
+    with pytest.raises(InstanceError, match=message):
+        build(grid=grid)

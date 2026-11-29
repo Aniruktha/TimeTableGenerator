@@ -337,6 +337,22 @@ def _only_mine(meetings: list[dict[str, Any]], pub: dict[str, Any], group: str,
     return out
 
 
+def _awaiting(user: User, live: list[dict[str, Any]]) -> bool:
+    """Is this person simply waiting for their own department to publish?
+
+    Their class or name is in none of the live timetables.  If their department
+    has nothing live, that is why -- say "not published yet", not "your account
+    isn't linked", and never show another department's title.  A teacher's
+    department must have published before: a pool such as S&H never does, and
+    there a missing teacher really is a wrong link.
+    """
+    if user.role not in ("student", "teacher") or not user.department:
+        return False
+    if any(elsewhere.same_department(p["department"], user.department) for p in live):
+        return False
+    return user.role == "student" or bool(store.list_publications(user.department))
+
+
 @portal.get("")
 def my_timetable(group: str | None = None, staff: str | None = None,
                  user: User = Depends(current_user)) -> dict[str, Any]:
@@ -400,7 +416,8 @@ def my_timetable(group: str | None = None, staff: str | None = None,
 
     if kind == "group":
         if not ident or ident not in groups:
-            return out   # account not linked to anything live
+            # not linked to anything live -- or their department has nothing live
+            return base if _awaiting(user, live) else out
         g, pub = groups[ident]
         mine = [m | {"department": pub["department"]}
                 for m in pub["payload"]["meetings"] if m["group"] == ident]
@@ -413,7 +430,7 @@ def my_timetable(group: str | None = None, staff: str | None = None,
                    grid=pub["payload"]["instance"]["grid"])
     else:
         if not ident or ident not in staff_by_id:
-            return out
+            return base if _awaiting(user, live) else out
         home, mine, pubs, unplaced = _teaching(live, ident)
         out["unplaced"] = unplaced
         scope = {"kind": "staff", "id": ident, "name": staff_by_id[ident]["name"],

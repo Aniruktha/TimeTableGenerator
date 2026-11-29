@@ -250,9 +250,17 @@ def test_two_departments_live_together(server):
     assert any("Mathematics" in p for p in sol["problems"])
 
     # withdraw only Computing: Maths stays live
+    cs = admin.post("/api/users", {"role": "student", "username": "c01",
+                                   "group_id": "MSC-DEMO"})[1]
+    cs_student = Client(server)
+    cs_student.login(cs["user"]["username"], cs["password"])
+    cs_student.post("/api/auth/password", {"current": cs["password"], "new": "a new passphrase"})
+    assert cs_student.get("/api/portal")[1]["publication"]["id"] == v_cs
     admin.post("/api/publications/withdraw", {"department": "computing"})
     assert student.get("/api/portal")[1]["publication"]["id"] == v_m
     assert {m["department"] for m in teacher.get("/api/portal")[1]["meetings"]} == {"Mathematics"}
+    # a Computing student is told "not published yet" -- never shown Maths' title
+    assert cs_student.get("/api/portal")[1]["publication"] is None
 
     # Rolling Computing back is re-checked against Maths: Maths was built
     # around this very version, so it still fits.

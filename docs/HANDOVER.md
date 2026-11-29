@@ -24,16 +24,17 @@ It is one Python program with one SQLite database file. It runs directly
 
 ## 2. Where the code is
 
-| PR | Branch | What it adds | State |
-|---|---|---|---|
-| #3 | `aniruktha/core-correctness` → `main` | Solver rules, home classrooms, re-planning, explanations | Open |
-| #4 | `aniruktha/v1-product` → #3 | Sign-in, roles, publishing, portal, Docker, deploy guide | Open |
-| #5 | `aniruktha/multi-department` → #4 | One live timetable per department, free-period limit, publish race fix | Open |
-| — | `aniruktha/college-rollout`, off #5, **not committed or pushed** | Everything under "Unreleased: ready for a whole college" in CHANGELOG.md | Local working tree |
+Everything is on `main` at https://github.com/Aniruktha/TimeTableGenerator.
+There are no open pull requests.
 
-**Merge order: #3 → #4 → #5, then commit `aniruktha/college-rollout` and open
-a PR for it.** Each PR's base switches to `main` when the one below it merges.
-Then run `uv run pytest` on `main`: expect 165 passed.
+| PR | What it added | State |
+|---|---|---|
+| #3 | Solver rules, home classrooms, re-planning, explanations | Merged |
+| #4, #5 | Sign-in, roles, publishing, portal, Docker files; one live timetable per department | Merged (reached `main` through #6) |
+| #6 | Department administrators, college lists, holds, activity log, background generation, the demo college | Merged 2026-11-29 |
+| #7 | Two fixes from an end-to-end pass in the browser | Merged 2026-11-29 |
+
+On a fresh checkout run `uv sync` then `uv run pytest`: expect 165 passed.
 
 ---
 
@@ -143,12 +144,13 @@ electives, `tt backup`, and `tt solve --live`. See CHANGELOG.md.
    student names and roll numbers. Neither has happened.
 
 ### Not checked yet
-- The phone layout of the portal (one day at a time) is written but has not
-  been looked at on a phone or at phone width.
-- The "Add from college list" dialog in Build and the People form's batch and
-  electives fields have not been clicked through in a browser. Their server
-  side is covered by tests.
 - Nothing has been load-tested with a whole college signing in at once.
+- The CSV imports (students, college teachers, college rooms) have not been
+  clicked through in a browser. Their server side is covered by tests.
+- Checked in a browser on 2026-11-29 against the demo college: sign-in and
+  first-sign-in password change, Build, Generate with Stop, publish, roll
+  back, take down, the College page, People, the department administrator's
+  view, the student and teacher portals, and the portal at phone width.
 
 ### Still missing
 8. **Open electives and common lectures across classes or departments.** A
@@ -182,8 +184,7 @@ electives, `tt backup`, and `tt solve --live`. See CHANGELOG.md.
 
 ## 6. The road to live
 
-1. **Code.** Merge #3 → #4 → #5, commit and merge `aniruktha/college-rollout`,
-   run `uv run pytest`.
+1. **Code.** Done: everything is merged to `main`. Run `uv run pytest`.
 2. **Server.** 4+ cores, 4 GB+ RAM. Install Docker. `cp .env.example .env`,
    set `TTGEN_ORG_NAME`. `docker compose up -d --build`. Create the
    college administrator **before** the site is reachable from outside.

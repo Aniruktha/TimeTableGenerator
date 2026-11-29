@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: a demo college
+
+- `tt demo` fills an empty site with seven departments (the real AMCS slice
+  and six invented ones, four classes each): departments, college lists, a
+  college-wide hold, a published timetable per department, and about 200
+  logins for a college administrator, department offices, teachers and
+  students. It refuses to run on a site that already has accounts.
+- `data/demo_*.yaml`: the six invented departments as setups. They share a
+  Science & Humanities teaching pool and the physics and chemistry labs.
+
 ## Unreleased: ready for a whole college
 
 **Who can do what**

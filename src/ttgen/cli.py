@@ -314,6 +314,39 @@ def cmd_backup(args) -> int:
     return 0
 
 
+def cmd_demo(args) -> int:
+    """Write the invented departments' setups, or fill an empty site with the demo college."""
+    from pathlib import Path
+
+    from . import demo, store
+    from .web import data_dir
+
+    if args.write_setups:
+        for path in demo.write_setups(data_dir()):
+            console.print(f"wrote {path}")
+        return 0
+    amcs = data_dir() / "amcs_sem2.yaml"
+    if not amcs.is_file():
+        console.print(f"[red]the AMCS sample is missing:[/red] {amcs}")
+        return 2
+    console.print(f"[dim]database: {store.db_path()}[/dim]")
+    try:
+        got = demo.seed(amcs, time_limit=args.time, password=args.password,
+                        only=[d.upper() for d in args.only] if args.only else None,
+                        say=lambda msg: console.print(f"  {msg}"))
+    except demo.DemoError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 2
+    console.print(f"\n[bold green]Demo college loaded:[/bold green] "
+                  f"{len(got['published'])} departments live, {got['logins']} logins.")
+    console.print(f"Sign in as [bold]{got['admin']}[/bold] (college administrator). "
+                  f"Every demo login has the password [bold]{got['password']}[/bold]")
+    console.print(f"All logins are listed in {Path(got['logins_file'])}")
+    console.print("[dim]Invented data, shared password: never load this into a site "
+                  "real students use.[/dim]")
+    return 0
+
+
 def cmd_user(args) -> int:
     """Account management from the server's shell -- the way back in if every
     administrator password is lost."""
@@ -429,8 +462,18 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--to", help="folder for the copies (default: backups/ beside the database)")
     b.add_argument("--keep", type=int, default=14, help="newest copies to keep (0 = all)")
 
+    dm = sub.add_parser("demo", help="fill an empty site with a demo college of 7 departments")
+    dm.add_argument("--time", type=float, default=30.0,
+                    help="seconds to search per department (default 30)")
+    dm.add_argument("--password", help="password for every demo login (default: a random one)")
+    dm.add_argument("--only", nargs="+", metavar="DEPT",
+                    help="load just these departments, e.g. --only AMCS CSE")
+    dm.add_argument("--write-setups", action="store_true",
+                    help="only (re)write data/demo_*.yaml from the built-in demo data")
+
     args = ap.parse_args(argv)
     return {
+        "demo": cmd_demo,
         "backup": cmd_backup,
         "check": cmd_check,
         "workload": cmd_workload,

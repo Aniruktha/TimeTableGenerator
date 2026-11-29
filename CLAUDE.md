@@ -19,6 +19,7 @@ uv run tt web                                    # dev site at http://127.0.0.1:
 uv run tt serve --port 8000                      # real deployment: all addresses, behind a proxy
 uv run tt user list | add | passwd               # accounts from the shell
 uv run tt backup                                 # online copy of the site database
+TTGEN_HOME=/tmp/tt-demo uv run tt demo           # fill an EMPTY site with a 7-department demo college (~4 min)
 ```
 
 No lint or format config is committed. `ruff` has been run ad hoc (`uvx ruff check src tests`).
@@ -52,5 +53,5 @@ No lint or format config is committed. `ruff` has been run ad hoc (`uvx ruff che
 - Free periods are a **weekly** quantity (`max_free_per_week`, H20). The old per-day class fields (`min_periods_per_day`, `max_periods_per_day` on a class, `free_policy`, `load_imbalance`/`free_bunching` weights) are deliberately **refused on load**, not ignored. Staff `max_periods_per_day` (H14) still exists.
 - Staff assignment is input. The solver picks only *when* and *where*, never *who*. A lab with N staff is N parallel sections (N staff, N rooms, one class-period).
 - Tests: `tests/conftest.py`'s `server` fixture starts a real uvicorn server per module with `TTGEN_STATE_DIR`/`TTGEN_SAVED_DIR` pointed at a tmp dir, and `Client` drives it over HTTP with a cookie jar. Use `Client.solve(body)` to post a solve and wait for its job, and `make_account(...)` for a signed-in second user. Login throttling is reset before every test.
-- Runtime state under `data/state/` is gitignored user data (`data/saved/` is only read once, to import old file-based setups). `data/*.yaml` are the bundled examples shown in the Build library.
+- Runtime state under `data/state/` is gitignored user data (`data/saved/` is only read once, to import old file-based setups). `data/*.yaml` are the bundled examples shown in the Build library. `data/demo_*.yaml` are generated from `src/ttgen/demo.py` (invented data); change the module and run `tt demo --write-setups`, never edit the files.
 - docs/HANDOVER.md tracks project state, open PRs/merge order and the go-live checklist. docs/DEPLOY.md covers Docker/HTTPS/backups. CHANGELOG.md is maintained. Update these when behaviour changes.

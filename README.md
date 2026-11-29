@@ -61,6 +61,27 @@ line they come from one YAML file. Two ready-made ones are bundled in `data/`:
 | --- | --- |
 | `data/tiny_demo.yaml` | One class, four courses, four staff. Solves optimally in ~0.2s. Start here. |
 | `data/amcs_sem2.yaml` | The real slice — four M.Sc. branches, 40 courses, 27 staff. Needs 60–120s. |
+| `data/demo_*.yaml` | Six **invented** departments (CSE, IT, ECE, EEE, MECH, CIVIL), four classes each, sharing a Science & Humanities teaching pool and the physics and chemistry labs. Not real people or timetables. |
+
+### A whole demo college in one command
+
+```bash
+TTGEN_HOME=/tmp/tt-demo uv run tt demo        # about 4 minutes
+TTGEN_HOME=/tmp/tt-demo uv run tt web
+```
+
+`tt demo` fills an **empty** site with seven departments: the real AMCS slice
+plus the six invented ones. It adds the departments, the college lists of
+teachers and rooms, a college-wide hold, a generated and published timetable
+for each department (each fitted around the ones before it), and about 200
+logins: a college administrator (`principal`), one office account per
+department (`cse.office`, ...), every teacher, and three students per class.
+Every login shares one password, which the command prints; the full list is
+written to `state/demo-logins.csv`. It refuses to run on a site that already
+has accounts, and must never be used on a site real students use.
+
+`tt demo --only AMCS CSE` loads just those; `--time` sets the seconds per
+department; `--password` chooses the shared password.
 
 **Output** is a timetable in three views (per class, per staff member, per
 room) plus two exports:
@@ -409,7 +430,8 @@ src/ttgen/model.py      the CP-SAT model — hard constraints, then soft
 src/ttgen/baseline.py   published timetable as a baseline: load, locks, diff
 src/ttgen/verify.py     independent re-check of a solution
 src/ttgen/report.py     class / staff / room views, CSV + HTML export
-src/ttgen/cli.py        tt check | workload | solve | web | serve | user | backup
+src/ttgen/cli.py        tt check | workload | solve | web | serve | user | backup | demo
+src/ttgen/demo.py       the invented demo departments, and `tt demo` to load a demo college
 src/ttgen/web.py        FastAPI app: builder API, pages, request guards
 src/ttgen/accounts.py   sign-in, sessions, roles, the accounts API
 src/ttgen/publish.py    publishing versions; each person's slice of the live one

@@ -33,7 +33,7 @@ It is one Python program with one SQLite database file. It runs directly
 
 **Merge order: #3 → #4 → #5, then commit `aniruktha/college-rollout` and open
 a PR for it.** Each PR's base switches to `main` when the one below it merges.
-Then run `uv run pytest` on `main`: expect 151 passed.
+Then run `uv run pytest` on `main`: expect 165 passed.
 
 ---
 
@@ -58,7 +58,7 @@ Then run `uv run pytest` on `main`: expect 151 passed.
 | `src/ttgen/settings.py` | Settings from environment variables (`TTGEN_*`) |
 | `src/ttgen/cli.py` | The `tt` command: `check`, `workload`, `solve`, `serve`, `user`, `backup` |
 | `src/ttgen/static/` | The pages: `index.html` (Build), `published.html`, `people.html`, `college.html`, `portal.html`, `login.html` |
-| `tests/` | 151 tests: solver rules, the site over real HTTP, departments, roles, college list, students, free periods, safety |
+| `tests/` | 165 tests: solver rules, the site over real HTTP, departments, roles, college list, students, free periods, safety |
 | `data/` | Example setups. `amcs_sem2.yaml` is transcribed from the real AMCS Sem-2 timetable |
 | `docs/USER_GUIDE.md`, `docs/DEPLOY.md` | For the timetable office, and for whoever runs the server |
 
@@ -106,7 +106,7 @@ The rule list with numbers is in `README.md` ("Hard constraints").
   cannot run out of memory and take the portal down.
 
 **Tested**
-- 151 automated tests pass.
+- 165 automated tests pass.
 - On a local server:
   - a 32-step end-to-end test
   - a two-department test
@@ -211,7 +211,7 @@ share open electives still need those slots agreed by hand.
 
 ```bash
 uv sync                                   # install
-uv run pytest                             # all tests (expect 151 passed)
+uv run pytest                             # all tests (expect 165 passed)
 uv run tt --data data/amcs_sem2.yaml check     # find impossibilities
 uv run tt --data data/amcs_sem2.yaml solve --time 60
 uv run tt serve --port 8000               # the site (see DEPLOY.md for real use)

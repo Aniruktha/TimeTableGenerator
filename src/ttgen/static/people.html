@@ -336,13 +336,29 @@ $("file").onchange = async (ev) => {
   if (f) { try { await importStudents(await f.text()); } catch (e) { TT.toast(e.message, true); } }
 };
 
+// The list scrolls sideways on a phone, and a scrolling box clips anything
+// hanging out of it -- so a row's menu is pinned to the window instead, above
+// the button when there is no room below.
+function placeMenu(m, btn) {
+  const r = btn.getBoundingClientRect();
+  m.style.position = "fixed";
+  m.style.right = Math.max(8, innerWidth - r.right) + "px";
+  m.style.left = "auto";
+  m.style.top = (r.bottom + 6) + "px";
+  const h = m.getBoundingClientRect().height;
+  if (r.bottom + 6 + h > innerHeight - 8 && r.top - 6 - h > 8) m.style.top = (r.top - 6 - h) + "px";
+}
+const closeMenus = () => document.querySelectorAll("[data-menu]").forEach(m => { m.hidden = true; });
+addEventListener("scroll", closeMenus, true);
+addEventListener("resize", closeMenus);
+
 document.addEventListener("click", async (ev) => {
   const t = ev.target.closest("button");
   document.querySelectorAll("[data-menu]").forEach(m => { if (!t || m.dataset.menu !== t.dataset.more) m.hidden = true; });
   if (!t) return;
   try {
     if (t.dataset.tab) { tab = t.dataset.tab; return draw(); }
-    if (t.dataset.more) { ev.stopPropagation(); const m = document.querySelector(`[data-menu="${t.dataset.more}"]`); m.hidden = !m.hidden; return; }
+    if (t.dataset.more) { ev.stopPropagation(); const m = document.querySelector(`[data-menu="${t.dataset.more}"]`); m.hidden = !m.hidden; if (!m.hidden) placeMenu(m, t); return; }
     if (t.id === "add") return addPerson();
     if (t.id === "allteachers") return addAllTeachers();
     if (t.id === "importst") return importHelp();

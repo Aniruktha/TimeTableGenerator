@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: fixes from an end-to-end pass
+
+- When a department's timetable is taken down, its students and teachers now
+  see "No timetable published yet". They were told their account "isn't
+  linked" and shown another department's title.
+- People: a row's action menu is no longer cut off when the list is short.
+
 ## Unreleased: a demo college
 
 - `tt demo` fills an empty site with seven departments (the real AMCS slice
